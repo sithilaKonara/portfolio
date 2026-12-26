@@ -1,0 +1,53 @@
+---
+// Built as /404.html, which static hosts serve for any unknown URL
+import Layout from "../layouts/Layout.astro";
+import Navigation from "../components/Navigation.astro";
+import Footer from "../components/Footer.astro";
+import GlassPanel from "../components/GlassPanel.astro";
+import TerminalHeader from "../components/TerminalHeader.astro";
+
+const links = [
+  { href: "/experience", label: "Experience" },
+  { href: "/articles", label: "Articles" },
+  { href: "/projects", label: "Projects" },
+  { href: "/notes", label: "My Notes" },
+  { href: "/contact", label: "Contact" },
+];
+---
+
+<Layout title="Sithila Konara | Page not found">
+  <Navigation />
+
+  <div class="relative z-10 min-h-screen flex flex-col items-center justify-center gap-8 pt-24 pb-16 px-4 text-center">
+    <h1>
+      <span class="block text-[96px] leading-none font-extrabold tracking-tighter text-primary-container">404</span>
+      <span class="block mt-4 font-headline-md text-headline-md text-primary">Page not found</span>
+    </h1>
+
+    <GlassPanel class="w-full max-w-xl text-left border border-outline-variant/50 rounded-xl overflow-hidden">
+      <TerminalHeader label="sithila@portfolio:~" />
+      <div class="p-6 font-code-sm text-code-sm space-y-2 [overflow-wrap:anywhere]">
+        <p><span class="text-primary-container">❯</span> curl <span id="badPath">this-page</span></p>
+        <p class="text-error">404: this page does not exist or has moved.</p>
+      </div>
+    </GlassPanel>
+
+    <a
+      href="/"
+      class="px-8 py-3 bg-primary-container text-background font-label-caps text-label-caps rounded-sm hover:shadow-[0_0_20px_rgba(0,242,255,0.4)] transition-all"
+    >
+      BACK TO HOME
+    </a>
+    <div class="flex flex-wrap justify-center gap-x-6 gap-y-3">
+      {links.map(({ href, label }) => (
+        <a {href} class="font-label-caps text-label-caps text-on-surface-variant hover:text-primary transition-colors">{label}</a>
+      ))}
+    </div>
+  </div>
+
+  <Footer />
+</Layout>
+
+<script>
+  document.getElementById("badPath")!.textContent = location.pathname;
+</script>
