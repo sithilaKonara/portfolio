@@ -374,14 +374,25 @@ const { sections } = note;
   /* diagram: the class names live in the SVG file */
   .nt-diagram { --ink: #dce4e4; --red: var(--cyan); padding: 8px; overflow-x: auto; background: #080f10; border: 1px solid var(--line); border-radius: 8px; }
   .nt-diagram svg { display: block; width: 100%; min-width: 560px; height: auto; font-family: Inter, sans-serif; }
-  .nt-diagram .z { fill: #151d1e; stroke: var(--line); stroke-dasharray: 6 4; }
-  .nt-diagram .ns { fill: none; stroke: var(--line); stroke-dasharray: 4 4; }
-  .nt-diagram .b { fill: #0d1515; stroke: #849495; stroke-width: 1.2; }
+  /* one colour per zone, shared by its dashed frame, title and boxes */
+  .nt-diagram .cp { --zone: var(--accent-text); }
+  .nt-diagram .wk { --zone: #5fd38d; }
+  .nt-diagram .ns { --zone: #d9a3f5; }
+  .nt-diagram .z { fill: color-mix(in srgb, var(--zone) 7%, #080f10); stroke: var(--zone); stroke-width: 1.6; stroke-dasharray: 7 5; }
+  .nt-diagram .b { fill: #0d1515; stroke: var(--zone, #849495); stroke-width: 1.2; }
   .nt-diagram .a { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 2; }
   .nt-diagram .t { fill: var(--ink); font-size: 13px; font-weight: 600; }
+  .nt-diagram .t:is(.cp, .wk, .ns) { fill: var(--zone); font-size: 14px; }
   .nt-diagram .s { fill: var(--dim); font-size: 11.5px; }
-  .nt-diagram .m { fill: none; stroke: var(--dim); stroke-width: 1.2; }
-  .nt-diagram .r { fill: none; stroke: var(--red); stroke-width: 1.8; }
+  .nt-diagram .m { fill: none; stroke: var(--pulse, var(--dim)); stroke-width: var(--pulse-width, 1.2); }
+  .nt-diagram .r { fill: none; stroke: var(--pulse, var(--red)); stroke-width: var(--pulse-width, 1.8); }
+
+  /* pulses: a <use> copy of each line, drawn as short moving dashes.
+     Browsers differ on whether .m/.r rules reach inside <use>, so the paint is set both directly and through variables. */
+  .nt-diagram .pulse { --pulse-width: 4; fill: none; stroke: var(--pulse); stroke-width: 4; stroke-dasharray: 5px 59px; stroke-linecap: round; animation: nt-pulse 2s linear infinite; }
+  .nt-diagram .traffic { --pulse: #fff; }
+  .nt-diagram .control { --pulse: var(--accent-text); animation-duration: 4s; }
+  @keyframes nt-pulse { to { stroke-dashoffset: -64px; } }
 
   @media (max-width: 900px) {
     .nt-menu { display: grid; place-items: center; }
@@ -403,5 +414,6 @@ const { sections } = note;
   @media (prefers-reduced-motion: reduce) {
     html { scroll-behavior: auto; }
     .nt * { transition: none !important; }
+    .nt-diagram .pulse { display: none; }
   }
 </style>
