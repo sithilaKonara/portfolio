@@ -2710,6 +2710,314 @@
       ]
     },
     {
+      "id": "crictl",
+      "title": "crictl: containers on a node",
+      "heading": "crictl: see containers on a node",
+      "blocks": [
+        {
+          "type": "lead",
+          "text": "<b>crictl</b> talks straight to the container runtime (containerd) on <b>one node</b>. It does not need the kube-apiserver, so it still works when <code>kubectl</code> is dead. Think of kubectl as calling the port office, and crictl as walking onto the ship to look at the containers yourself."
+        },
+        {
+          "type": "code",
+          "lang": "text",
+          "lines": [
+            "kubectl --> kube-apiserver --> kubelet --> containerd --> containers",
+            "crictl  ----------------------------------> containerd   (this node only)"
+          ]
+        }
+      ],
+      "topics": [
+        {
+          "id": "cri-when",
+          "title": "When to use it",
+          "blocks": [
+            {
+              "type": "table",
+              "head": ["Situation", "Use"],
+              "rows": [
+                ["The cluster works, you want logs or status", "<code>kubectl</code>"],
+                ["<code>kubectl</code> says connection refused, apiserver or etcd is down", "<code>crictl</code> on the control plane node"],
+                ["A node is NotReady and you want to see what still runs there", "<code>crictl</code> on that node"],
+                ["Pod stuck in ContainerCreating or ImagePullBackOff", "<code>kubectl describe</code> first, then <code>crictl pull</code> on the node"],
+                ["The disk is full of old images", "<code>crictl</code> on that node"]
+              ]
+            },
+            {
+              "type": "note",
+              "text": "Log in to the right node first (<code>ssh node01</code>) and use <code>sudo</code>. crictl never shows containers from other nodes. To find the node: <code>k -n shop get pod -o wide</code>."
+            }
+          ]
+        },
+        {
+          "id": "cri-setup",
+          "title": "Setup: tell crictl where the runtime is",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "kubeadm nodes normally have crictl already (package <code>cri-tools</code>). If you see a warning about default endpoints, set the socket once:"
+            },
+            {
+              "type": "code",
+              "lines": [
+                "sudo crictl config --set runtime-endpoint=unix:///run/containerd/containerd.sock",
+                "sudo crictl config --set image-endpoint=unix:///run/containerd/containerd.sock",
+                "cat /etc/crictl.yaml          # the settings are saved here",
+                "sudo crictl version           # client and runtime versions = the connection works",
+                "sudo crictl info              # runtime status: RuntimeReady and NetworkReady (CNI)"
+              ]
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "# /etc/crictl.yaml",
+                "runtime-endpoint: unix:///run/containerd/containerd.sock",
+                "image-endpoint: unix:///run/containerd/containerd.sock",
+                "timeout: 10",
+                "debug: false"
+              ]
+            },
+            {
+              "type": "table",
+              "head": ["Runtime", "Socket"],
+              "rows": [
+                ["containerd", "<code>unix:///run/containerd/containerd.sock</code>"],
+                ["CRI-O", "<code>unix:///run/crio/crio.sock</code>"],
+                ["Docker Engine (cri-dockerd)", "<code>unix:///var/run/cri-dockerd.sock</code>"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "cri-list",
+          "title": "List Pods and containers",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "sudo crictl pods                              # Pods on this node",
+                "sudo crictl pods --namespace shop             # only one namespace",
+                "sudo crictl pods --name backend --state ready",
+                "sudo crictl ps                                # running containers",
+                "sudo crictl ps -a                             # also stopped ones (crashed containers are here)",
+                "sudo crictl ps -a --name kube-apiserver       # filter by container name",
+                "sudo crictl ps -a --state exited",
+                "sudo crictl ps --pod <pod-id>                 # containers of one Pod",
+                "sudo crictl ps -a -q --name etcd              # only the IDs, for scripts"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "Example output on the control plane (shortened):"
+            },
+            {
+              "type": "code",
+              "lang": "text",
+              "lines": [
+                "CONTAINER      CREATED          STATE     NAME             ATTEMPT   POD ID         POD",
+                "3f1c9a7be2d10  20 seconds ago   Exited    kube-apiserver   5         8a2b6c1d4e5f6  kube-apiserver-controlplane",
+                "b7d2e4f6a8c01  2 hours ago      Running   etcd             0         1c3e5a7b9d0f2  etcd-controlplane"
+              ]
+            },
+            {
+              "type": "list",
+              "items": [
+                "<b>ATTEMPT</b> is the restart count. A high number with <code>Exited</code> means it keeps crashing.",
+                "<b>CONTAINER</b> and <b>POD ID</b> are different IDs. <code>logs</code>, <code>exec</code> and <code>inspect</code> need the <b>container</b> ID. <code>inspectp</code>, <code>stopp</code> and <code>rmp</code> need the <b>Pod</b> ID.",
+                "You can type only the first few characters of an ID, if they are unique."
+              ]
+            }
+          ]
+        },
+        {
+          "id": "cri-logs",
+          "title": "Logs, exec and inspect",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "sudo crictl logs <container-id>",
+                "sudo crictl logs --tail 50 <container-id>     # last 50 lines",
+                "sudo crictl logs -f <container-id>            # follow",
+                "sudo crictl logs --since 10m <container-id>",
+                "sudo crictl logs -p <container-id>            # the previous (crashed) container",
+                "",
+                "# logs of the newest apiserver container, in one line",
+                "sudo crictl logs $(sudo crictl ps -a -q --latest --name kube-apiserver)",
+                "",
+                "sudo crictl exec -it <container-id> sh        # shell inside the container",
+                "sudo crictl inspect <container-id> | grep -E '\"(exitCode|reason|logPath|pid)\"'",
+                "sudo crictl inspectp <pod-id>                 # Pod details: IP, labels, namespace",
+                "sudo crictl stats                             # CPU and memory per container, no metrics-server needed"
+              ]
+            },
+            {
+              "type": "table",
+              "head": ["Exit code", "Meaning"],
+              "rows": [
+                ["0", "Finished normally"],
+                ["1 or 2", "The app stopped with an error: read the logs"],
+                ["126 / 127", "The command can't run / was not found"],
+                ["137", "Killed (SIGKILL), often OOMKilled: check <code>reason</code>"],
+                ["143", "Asked to stop (SIGTERM)"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "cri-images",
+          "title": "Images",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "sudo crictl images                            # images on this node",
+                "sudo crictl images nginx                      # one repository",
+                "sudo crictl pull nginx:1.27                   # test: can this node pull the image?",
+                "sudo crictl pull --creds user:password reg.io/myshop/api:1.0",
+                "sudo crictl inspecti nginx:1.27               # image details",
+                "sudo crictl rmi nginx:1.27                    # delete one image",
+                "sudo crictl imagefsinfo                       # disk space used by images",
+                "sudo crictl rmi --prune                       # delete ALL images no container uses"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "crictl can't build, tag, push or load images. To load an image from a file, use containerd's own tool with the Kubernetes namespace:"
+            },
+            {
+              "type": "code",
+              "lines": [
+                "sudo ctr -n k8s.io images import api.tar",
+                "sudo crictl images | grep api                 # now the kubelet can use it"
+              ]
+            },
+            {
+              "type": "note",
+              "text": "With <code>--creds</code>, the password stays in your shell history. Use <code>--username</code> instead and crictl asks for the password."
+            }
+          ]
+        },
+        {
+          "id": "cri-stop",
+          "title": "Stop and remove",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "sudo crictl stop <container-id>               # the kubelet starts a new one: a quick restart",
+                "sudo crictl rm <container-id>                 # remove a stopped container",
+                "sudo crictl stopp <pod-id>                    # stop a whole Pod",
+                "sudo crictl rmp <pod-id>                      # remove a stopped Pod"
+              ]
+            },
+            {
+              "type": "note",
+              "text": "The kubelet always puts back what should be running. To really remove a Pod, use <code>kubectl delete</code> (or scale down), or move its file out of <code>/etc/kubernetes/manifests/</code> for a static Pod."
+            }
+          ]
+        },
+        {
+          "id": "cri-example-api",
+          "title": "Example 1: kubectl is dead, find out why",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Someone edited the apiserver manifest and now <code>kubectl</code> says <code>connection refused</code>."
+            },
+            {
+              "type": "code",
+              "lines": [
+                "# 1. is the apiserver container there?",
+                "sudo crictl ps -a --name kube-apiserver       # STATE Exited, ATTEMPT going up",
+                "",
+                "# 2. why did it stop?",
+                "sudo crictl logs --tail 20 $(sudo crictl ps -a -q --latest --name kube-apiserver)",
+                "# Error: unknown flag: --etcd-server          <- a typo, it should be --etcd-servers",
+                "",
+                "# 3. fix the manifest; the kubelet restarts it by itself",
+                "sudo vi /etc/kubernetes/manifests/kube-apiserver.yaml",
+                "",
+                "# 4. wait for Running, then test",
+                "watch sudo crictl ps --name kube-apiserver",
+                "kubectl get nodes"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "What the first command tells you:"
+            },
+            {
+              "type": "table",
+              "head": ["You see", "Look next"],
+              "rows": [
+                ["No apiserver container at all", "Broken YAML: <code>sudo journalctl -u kubelet -n 50</code>"],
+                ["<code>Exited</code>, ATTEMPT going up", "<code>crictl logs</code> of that container"],
+                ["apiserver logs say it can't reach port 2379", "etcd: <code>sudo crictl ps -a --name etcd</code>, then its logs"],
+                ["crictl itself can't connect", "<code>sudo systemctl status containerd</code>"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "cri-example-pod",
+          "title": "Example 2: the backend Pod keeps crashing on node01",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "k -n shop get pod -o wide                     # find the node",
+                "ssh node01",
+                "sudo crictl pods --namespace shop --name backend      # copy the POD ID",
+                "sudo crictl ps -a --pod <pod-id>                      # copy the CONTAINER ID",
+                "sudo crictl logs --tail 30 <container-id>",
+                "sudo crictl inspect <container-id> | grep -E '\"(exitCode|reason)\"'",
+                "# \"exitCode\": 137, \"reason\": \"OOMKilled\"  -> raise the memory limit in the Deployment"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "cri-compare",
+          "title": "kubectl, crictl and docker side by side",
+          "blocks": [
+            {
+              "type": "table",
+              "head": ["Job", "kubectl", "crictl", "docker"],
+              "rows": [
+                ["List Pods", "<code>k get pods</code>", "<code>crictl pods</code>", ""],
+                ["List containers", "", "<code>crictl ps -a</code>", "<code>docker ps -a</code>"],
+                ["Logs", "<code>k logs &lt;pod&gt;</code>", "<code>crictl logs &lt;id&gt;</code>", "<code>docker logs &lt;id&gt;</code>"],
+                ["Shell", "<code>k exec -it &lt;pod&gt; -- sh</code>", "<code>crictl exec -it &lt;id&gt; sh</code>", "<code>docker exec -it &lt;id&gt; sh</code>"],
+                ["Details", "<code>k describe pod &lt;pod&gt;</code>", "<code>crictl inspect &lt;id&gt;</code>", "<code>docker inspect &lt;id&gt;</code>"],
+                ["CPU and memory", "<code>k top pods</code>", "<code>crictl stats</code>", "<code>docker stats</code>"],
+                ["Pull an image", "", "<code>crictl pull</code>", "<code>docker pull</code>"],
+                ["Build an image", "", "not possible", "<code>docker build</code>"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "cri-traps",
+          "title": "Traps",
+          "blocks": [
+            {
+              "type": "traps",
+              "items": [
+                "Forgetting <code>-a</code>: a crashed container is not in plain <code>crictl ps</code>.",
+                "Using a Pod name or Pod ID with <code>crictl logs</code>. It needs a <b>container</b> ID.",
+                "<code>permission denied</code> on the socket → use <code>sudo</code>.",
+                "An old container ID stops working after a restart. Run <code>crictl ps -a</code> again.",
+                "crictl has no <code>--</code> before the command: <code>crictl exec -it &lt;id&gt; sh</code>.",
+                "Don't create Pods with <code>crictl runp</code>. The kubelet does not know them and deletes them."
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "troubleshooting",
       "title": "Cluster troubleshooting",
       "blocks": [
@@ -2857,7 +3165,7 @@
               "items": [
                 "<code>kubectl edit</code> on a static Pod does not stick. Edit the file in <code>/etc/kubernetes/manifests/</code>.",
                 "After editing a manifest, wait. The kubelet needs 30-60 seconds. Use <code>watch crictl ps</code>.",
-                "<code>docker</code> is not on the nodes. Use <code>crictl</code>."
+                "<code>docker</code> is not on the nodes. Use <a href=\"#crictl\"><code>crictl</code></a>."
               ]
             }
           ]
@@ -2985,6 +3293,7 @@
                 "systemctl status|restart kubelet ; journalctl -u kubelet -n 50",
                 "systemctl daemon-reload",
                 "crictl ps -a ; crictl logs <id> ; crictl pods ; crictl images",
+                "crictl inspect <id> ; crictl exec -it <id> sh ; crictl stats ; crictl pull <image>",
                 "ls /etc/kubernetes/manifests/ ; cat /var/lib/kubelet/config.yaml"
               ]
             }
