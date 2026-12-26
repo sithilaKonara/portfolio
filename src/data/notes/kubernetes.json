@@ -1,0 +1,3028 @@
+{
+  "title": "Kubernetes",
+  "description": "Kubernetes notes in easy English: setup, workloads, networking, storage, security and troubleshooting.",
+  "logo": "kubernetes-logo.svg",
+  "accent": "#326ce5",
+  "sections": [
+    {
+      "id": "big-picture",
+      "title": "The big picture",
+      "blocks": [
+        {
+          "type": "lead",
+          "text": "Two paths run through every cluster. <b>Control</b> always goes through the kube-apiserver. <b>User traffic</b> goes through Ingress and Services and never touches the control plane."
+        }
+      ],
+      "topics": [
+        {
+          "id": "bp-demo",
+          "title": "The demo app: a three-tier shop",
+          "blocks": [
+            {
+              "type": "table",
+              "head": ["Tier", "What it does", "Kubernetes objects", "Image"],
+              "rows": [
+                ["Frontend", "Shows web pages", "Deployment <code>frontend</code> + Service + Ingress", "nginx"],
+                ["Backend", "Runs the business logic (API)", "Deployment <code>backend</code> + Service", "a small API image"],
+                ["Database", "Stores the data", "StatefulSet <code>db</code> + headless Service + PVC", "postgres"]
+              ]
+            },
+            {
+              "type": "text",
+              "text": "All three run in the namespace <code>shop</code>. Every example in these notes uses it."
+            }
+          ]
+        },
+        {
+          "id": "bp-diagram",
+          "title": "The diagram",
+          "blocks": [
+            {
+              "type": "diagram",
+              "file": "kubernetes-architecture.svg"
+            }
+          ]
+        },
+        {
+          "id": "bp-control",
+          "title": "Path 1: you deploy the app (control flow)",
+          "blocks": [
+            {
+              "type": "steps",
+              "items": [
+                "You run <code>k apply -f shop.yaml</code>. kubectl sends it to the <b>kube-apiserver</b> on port 6443.",
+                "The apiserver checks who you are and what you may do (RBAC), then saves the objects in <b>etcd</b>.",
+                "The <b>controller-manager</b> sees the new Deployment and creates a ReplicaSet, which creates Pod objects (no node yet).",
+                "The <b>kube-scheduler</b> sees Pods with no node and picks one for each.",
+                "The <b>kubelet</b> on that node sees \"this Pod is mine\" and asks <b>containerd</b> to start the containers.",
+                "The <b>CNI plugin</b> gives the Pod an IP. <b>kube-proxy</b> updates the Service rules so the new Pod gets traffic."
+              ]
+            }
+          ]
+        },
+        {
+          "id": "bp-traffic",
+          "title": "Path 2: a user opens the shop (traffic flow)",
+          "blocks": [
+            {
+              "type": "steps",
+              "items": [
+                "The browser calls <code>shop.example.com</code>. The <b>Ingress</b> controller matches the path.",
+                "<code>/</code> goes to <b>Service frontend</b>, which sends it to one of the 3 frontend Pods (picked by label).",
+                "The frontend calls <code>backend:8080</code>. <b>CoreDNS</b> turns the name into the Service IP.",
+                "<b>Service backend</b> sends it to a backend Pod. That Pod reads its settings from the <b>ConfigMap and Secret</b>.",
+                "The backend calls <code>db:5432</code>. The <b>NetworkPolicy</b> allows this, and only this.",
+                "<b>Service db</b> (headless) points to <b>db-0</b>, the StatefulSet Pod. Its data lives on the <b>PVC</b> <code>data-db-0</code>, bound to a PV made by the StorageClass."
+              ]
+            },
+            {
+              "type": "note",
+              "text": "<b>Where to look when something breaks:</b> if path 1 breaks, look at the control plane and the kubelet. If path 2 breaks, look at labels, Services, DNS and NetworkPolicies."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "components",
+      "title": "Cluster components",
+      "heading": "Cluster components in simple words",
+      "blocks": [
+        {
+          "type": "lead",
+          "text": "A cluster has two kinds of machines. <b>Control plane</b> nodes make decisions. <b>Worker</b> nodes run your app. Think of a shipping port: the port office decides, the ships carry the containers."
+        }
+      ],
+      "topics": [
+        {
+          "id": "comp-cp",
+          "title": "Control plane (the port office)",
+          "blocks": [
+            {
+              "type": "table",
+              "head": ["Component", "Simple job", "Analogy", "Runs as", "Port", "Config file"],
+              "rows": [
+                ["kube-apiserver", "Front door. Every request goes through it. Only it talks to etcd.", "Bank counter", "Static Pod", "6443", "<code>/etc/kubernetes/manifests/kube-apiserver.yaml</code>"],
+                ["etcd", "Database of the whole cluster (key-value).", "Notebook of truth", "Static Pod", "2379 client, 2380 peer", "<code>/etc/kubernetes/manifests/etcd.yaml</code>, data in <code>/var/lib/etcd</code>"],
+                ["kube-scheduler", "Picks a node for each new Pod. Does not start it.", "Port planner", "Static Pod", "10259", "<code>/etc/kubernetes/manifests/kube-scheduler.yaml</code>"],
+                ["kube-controller-manager", "Many loops that fix differences (replicas, nodes, jobs).", "Thermostat", "Static Pod", "10257", "<code>/etc/kubernetes/manifests/kube-controller-manager.yaml</code>"],
+                ["cloud-controller-manager", "Talks to the cloud (load balancers, node info). Not on kubeadm labs.", "Translator", "Deployment", "", "vendor manifest"],
+                ["CoreDNS", "Gives names to Services (<code>backend.shop.svc.cluster.local</code>).", "Phone book", "Deployment in kube-system", "53", "ConfigMap <code>coredns</code>"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "comp-node",
+          "title": "Every node (the ships)",
+          "blocks": [
+            {
+              "type": "table",
+              "head": ["Component", "Simple job", "Analogy", "Runs as", "Port", "Config file"],
+              "rows": [
+                ["kubelet", "Starts Pods on its node, runs probes, reports status.", "Ship captain", "<b>systemd service</b> (not a Pod)", "10250", "<code>/var/lib/kubelet/config.yaml</code>, <code>/etc/kubernetes/kubelet.conf</code>"],
+                ["containerd", "Actually runs containers. kubelet talks to it over CRI.", "Dock worker", "systemd service", "socket", "<code>/etc/containerd/config.toml</code>"],
+                ["kube-proxy", "Writes iptables/nftables rules so Service IPs reach Pods.", "Traffic signs", "DaemonSet", "", "ConfigMap <code>kube-proxy</code>"],
+                ["CNI plugin (Calico, Flannel, Cilium)", "Gives each Pod an IP and connects Pods across nodes.", "Roads between ships", "DaemonSet", "", "<code>/etc/cni/net.d/</code>, binaries in <code>/opt/cni/bin/</code>"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "comp-plugins",
+          "title": "Three plugin interfaces",
+          "blocks": [
+            {
+              "type": "list",
+              "items": [
+                "<b>CRI</b>: kubelet ↔ container runtime.",
+                "<b>CNI</b>: Pod ↔ network.",
+                "<b>CSI</b>: Pod ↔ storage."
+              ]
+            }
+          ]
+        },
+        {
+          "id": "comp-folders",
+          "title": "Important folders on a kubeadm node",
+          "blocks": [
+            {
+              "type": "code",
+              "lang": "text",
+              "lines": [
+                "/etc/kubernetes/manifests/   static Pods (apiserver, etcd, scheduler, controller-manager)",
+                "/etc/kubernetes/pki/         certificates (ca.crt, apiserver.crt, etcd/...)",
+                "/etc/kubernetes/admin.conf   admin kubeconfig",
+                "/var/lib/kubelet/config.yaml kubelet settings (staticPodPath, clusterDNS, cgroupDriver)",
+                "/var/lib/etcd/               etcd data",
+                "/etc/cni/net.d/              CNI config",
+                "/opt/cni/bin/                CNI plugin binaries"
+              ]
+            },
+            {
+              "type": "note",
+              "text": "<b>Remember:</b> if a control plane Pod is broken, fix its YAML file in <code>/etc/kubernetes/manifests/</code>. If the kubelet is broken, use <code>systemctl</code> and <code>journalctl</code>."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "kubeadm",
+      "title": "Build a cluster with kubeadm",
+      "blocks": [
+        {
+          "type": "lead",
+          "text": "The order is always: <b>prepare every node → init the control plane → install a CNI → join workers → check nodes are Ready.</b> kubeadm is like flat-pack instructions: it builds the control room, but you must lay the floor (runtime, kernel settings) first."
+        }
+      ],
+      "topics": [
+        {
+          "id": "kubeadm-prep",
+          "title": "Step 1. Prepare every node",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Do this on the control plane <b>and</b> on every worker."
+            },
+            {
+              "type": "code",
+              "lines": [
+                "# 1a. turn swap off (kubelet does not like swap by default)",
+                "sudo swapoff -a",
+                "sudo sed -i '/ swap / s/^/#/' /etc/fstab",
+                "",
+                "# 1b. kernel modules",
+                "cat <<EOF | sudo tee /etc/modules-load.d/k8s.conf",
+                "overlay",
+                "br_netfilter",
+                "EOF",
+                "sudo modprobe overlay",
+                "sudo modprobe br_netfilter",
+                "",
+                "# 1c. network settings (Pod traffic must be forwarded)",
+                "cat <<EOF | sudo tee /etc/sysctl.d/k8s.conf",
+                "net.ipv4.ip_forward = 1",
+                "net.bridge.bridge-nf-call-iptables = 1",
+                "net.bridge.bridge-nf-call-ip6tables = 1",
+                "EOF",
+                "sudo sysctl --system",
+                "",
+                "# 1d. container runtime: containerd with systemd cgroups",
+                "sudo apt-get update && sudo apt-get install -y containerd",
+                "sudo mkdir -p /etc/containerd",
+                "containerd config default | sudo tee /etc/containerd/config.toml",
+                "sudo sed -i 's/SystemdCgroup = false/SystemdCgroup = true/' /etc/containerd/config.toml",
+                "sudo systemctl restart containerd && sudo systemctl enable containerd",
+                "",
+                "# 1e. kubeadm, kubelet, kubectl (the repo URL has the MINOR version)",
+                "sudo apt-get install -y apt-transport-https ca-certificates curl gpg",
+                "sudo mkdir -p /etc/apt/keyrings",
+                "curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.34/deb/Release.key | sudo gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg",
+                "echo 'deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.34/deb/ /' | sudo tee /etc/apt/sources.list.d/kubernetes.list",
+                "sudo apt-get update",
+                "sudo apt-get install -y kubelet kubeadm kubectl",
+                "sudo apt-mark hold kubelet kubeadm kubectl      # stop accidental upgrades",
+                "sudo systemctl enable --now kubelet"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "The kubelet restarts again and again until <code>kubeadm init</code> or <code>join</code> gives it a config. That is normal."
+            }
+          ]
+        },
+        {
+          "id": "kubeadm-init",
+          "title": "Step 2. Init the control plane",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Only on the control plane node."
+            },
+            {
+              "type": "code",
+              "lines": [
+                "sudo kubeadm init \\",
+                "  --apiserver-advertise-address=192.168.1.10 \\",
+                "  --pod-network-cidr=10.244.0.0/16      # must match your CNI",
+                "# add --control-plane-endpoint=<LB-or-DNS>:6443 if you will add more control planes later",
+                "",
+                "# let your normal user run kubectl",
+                "mkdir -p $HOME/.kube",
+                "sudo cp -i /etc/kubernetes/admin.conf $HOME/.kube/config",
+                "sudo chown $(id -u):$(id -g) $HOME/.kube/config",
+                "",
+                "kubectl get nodes      # controlplane   NotReady   <- normal, no CNI yet"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "What <code>kubeadm init</code> does, in order: preflight checks → certificates in <code>/etc/kubernetes/pki</code> → kubeconfigs → static Pod YAMLs for etcd, apiserver, scheduler and controller-manager → taint the control plane node → bootstrap token → CoreDNS + kube-proxy. <b>It does not install a CNI.</b>"
+            }
+          ]
+        },
+        {
+          "id": "kubeadm-cni",
+          "title": "Step 3. Install a CNI plugin (makes nodes Ready)",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Without a CNI, nodes stay <b>NotReady</b> and CoreDNS Pods stay <b>Pending</b>. Pick one:"
+            },
+            {
+              "type": "code",
+              "lines": [
+                "# Flannel (simple; default Pod CIDR 10.244.0.0/16)",
+                "kubectl apply -f https://github.com/flannel-io/flannel/releases/latest/download/kube-flannel.yml",
+                "",
+                "# Calico (supports NetworkPolicy; default CIDR 192.168.0.0/16, change CALICO_IPV4POOL_CIDR to match)",
+                "kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/<version>/manifests/calico.yaml",
+                "",
+                "# Cilium (CLI install)",
+                "cilium install"
+              ]
+            },
+            {
+              "type": "table",
+              "head": ["CNI", "NetworkPolicy", "Default Pod CIDR"],
+              "rows": [
+                ["Flannel", "No", "10.244.0.0/16"],
+                ["Calico", "Yes", "192.168.0.0/16"],
+                ["Cilium", "Yes", "set at install"]
+              ]
+            },
+            {
+              "type": "note",
+              "text": "<b>Tip:</b> if you need NetworkPolicy, choose Calico or Cilium, not Flannel."
+            },
+            {
+              "type": "text",
+              "text": "Check the CNI worked:"
+            },
+            {
+              "type": "code",
+              "lines": [
+                "kubectl get pods -n kube-system          # CNI Pods and coredns Running",
+                "kubectl get nodes                        # STATUS Ready",
+                "ls /etc/cni/net.d/                       # a config file now exists"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "kubeadm-join",
+          "title": "Step 4. Join worker nodes",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "# on the control plane: print a fresh join command (tokens expire after 24h)",
+                "kubeadm token create --print-join-command",
+                "",
+                "# on each worker, as root: paste it",
+                "sudo kubeadm join 192.168.1.10:6443 --token abcdef.0123456789abcdef \\",
+                "  --discovery-token-ca-cert-hash sha256:<hash>"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "kubeadm-ready",
+          "title": "Step 5. Check everything is Ready",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "kubectl get nodes -o wide",
+                "# NAME           STATUS   ROLES           VERSION",
+                "# controlplane   Ready    control-plane   v1.34.x",
+                "# node01         Ready    <none>          v1.34.x",
+                "kubectl get pods -A                       # nothing Pending or CrashLoopBackOff",
+                "kubectl run test --image=nginx && kubectl get pod test -o wide   # gets an IP and a node"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "kubeadm-traps",
+          "title": "Traps",
+          "blocks": [
+            {
+              "type": "traps",
+              "items": [
+                "<code>--pod-network-cidr</code> does not match the CNI → Pods get no IP.",
+                "Preflight fails: swap on, <code>br_netfilter</code> missing, <code>ip_forward=0</code>, containerd stopped. Read the error line, fix, run again.",
+                "<code>connection to the server localhost:8080 was refused</code> → you forgot to copy <code>admin.conf</code> to <code>~/.kube/config</code>.",
+                "A failed init leaves files behind. Clean with <code>sudo kubeadm reset -f</code> before trying again."
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "nodes",
+      "title": "Add and remove nodes",
+      "blocks": [
+        {
+          "type": "lead",
+          "text": "Think of a hotel floor. <b>Cordon</b> = no new guests. <b>Drain</b> = move current guests out. <b>Uncordon</b> = open the floor again."
+        }
+      ],
+      "topics": [
+        {
+          "id": "nodes-cmds",
+          "title": "The four commands",
+          "blocks": [
+            {
+              "type": "table",
+              "head": ["Command", "What it does", "Pods already running"],
+              "rows": [
+                ["<code>k cordon node01</code>", "Marks node unschedulable", "Stay"],
+                ["<code>k drain node01 --ignore-daemonsets</code>", "Cordon + evict Pods", "Moved to other nodes"],
+                ["<code>k uncordon node01</code>", "Node can take Pods again", ""],
+                ["<code>k delete node node01</code>", "Removes the Node object", "Gone from the API"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "nodes-add",
+          "title": "Add a worker node",
+          "blocks": [
+            {
+              "type": "steps",
+              "items": [
+                "Prepare the new machine (<a href=\"#kubeadm-prep\">Step 1</a>: swap, modules, sysctl, containerd, kubeadm and kubelet at the <b>same minor version</b> as the cluster, or older).",
+                "On the control plane: <code>kubeadm token create --print-join-command</code>",
+                "On the new node: run that <code>kubeadm join ...</code> command with <code>sudo</code>.",
+                "Check: <code>k get nodes</code> → the new node turns <b>Ready</b> in about a minute (the CNI DaemonSet starts on it).",
+                "Optional label: <code>k label node node02 node-role.kubernetes.io/worker=</code>"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "nodes-cp",
+          "title": "Add another control plane node (HA)",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "# on the first control plane: upload certs and get a key",
+                "sudo kubeadm init phase upload-certs --upload-certs",
+                "kubeadm token create --print-join-command",
+                "",
+                "# on the new control plane node",
+                "sudo kubeadm join <control-plane-endpoint>:6443 --token ... \\",
+                "  --discovery-token-ca-cert-hash sha256:... \\",
+                "  --control-plane --certificate-key <key>"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "This only works if the first <code>init</code> used <code>--control-plane-endpoint</code>."
+            }
+          ]
+        },
+        {
+          "id": "nodes-remove",
+          "title": "Remove a worker node safely",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "# 1. on the control plane: move the Pods away",
+                "k drain node01 --ignore-daemonsets --delete-emptydir-data",
+                "",
+                "# 2. on node01: undo kubeadm",
+                "sudo kubeadm reset -f",
+                "sudo rm -rf /etc/cni/net.d $HOME/.kube/config",
+                "sudo iptables -F && sudo iptables -t nat -F    # reset does not clean iptables",
+                "",
+                "# 3. on the control plane: delete the Node object",
+                "k delete node node01"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "nodes-rejoin",
+          "title": "Rejoin a removed node",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Run <code>kubeadm reset -f</code> on it (if not done), then a fresh <code>kubeadm join</code> with a new token."
+            }
+          ]
+        },
+        {
+          "id": "nodes-maint",
+          "title": "Maintenance (patch the OS, then bring it back)",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "k drain node01 --ignore-daemonsets --delete-emptydir-data",
+                "# ... reboot / patch ...",
+                "k uncordon node01"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "nodes-traps",
+          "title": "Traps",
+          "blocks": [
+            {
+              "type": "traps",
+              "items": [
+                "<code>drain</code> stops with \"cannot delete DaemonSet-managed Pods\" → add <code>--ignore-daemonsets</code>.",
+                "<code>drain</code> stops on Pods with emptyDir → add <code>--delete-emptydir-data</code>.",
+                "<code>drain</code> stops on a bare Pod (no controller) → <code>--force</code> (that Pod is lost, not moved).",
+                "<code>drain</code> waits forever → a PodDisruptionBudget blocks it. Check <code>k get pdb -A</code>.",
+                "Forgetting <code>uncordon</code> → the node shows <code>Ready,SchedulingDisabled</code> and gets no new Pods."
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "upgrade",
+      "title": "Upgrade the cluster",
+      "heading": "Upgrade the cluster with kubeadm",
+      "blocks": [
+        {
+          "type": "lead",
+          "text": "Upgrade <b>one minor version at a time</b> (1.33 → 1.34), <b>control plane first</b>, then workers <b>one by one</b>. On each node: repo → kubeadm → kubeadm upgrade → drain → kubelet + kubectl → restart kubelet → uncordon."
+        },
+        {
+          "type": "note",
+          "text": "<b>Version rule (skew):</b> the kubelet can be up to 3 minor versions older than the apiserver, never newer. kubectl can be 1 older or 1 newer."
+        }
+      ],
+      "topics": [
+        {
+          "id": "upgrade-cp",
+          "title": "Control plane node",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "# 1. point apt at the new minor version",
+                "sudo sed -i 's/v1.33/v1.34/' /etc/apt/sources.list.d/kubernetes.list",
+                "sudo apt-get update",
+                "apt-cache madison kubeadm | head -3          # see exact versions",
+                "",
+                "# 2. upgrade kubeadm",
+                "sudo apt-mark unhold kubeadm",
+                "sudo apt-get install -y kubeadm='1.34.1-*'",
+                "sudo apt-mark hold kubeadm",
+                "kubeadm version",
+                "",
+                "# 3. plan and apply",
+                "sudo kubeadm upgrade plan",
+                "sudo kubeadm upgrade apply v1.34.1           # only on the FIRST control plane",
+                "",
+                "# 4. kubelet + kubectl",
+                "kubectl drain controlplane --ignore-daemonsets",
+                "sudo apt-mark unhold kubelet kubectl",
+                "sudo apt-get install -y kubelet='1.34.1-*' kubectl='1.34.1-*'",
+                "sudo apt-mark hold kubelet kubectl",
+                "sudo systemctl daemon-reload && sudo systemctl restart kubelet",
+                "kubectl uncordon controlplane"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "upgrade-worker",
+          "title": "Each worker node",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "# on control plane",
+                "kubectl drain node01 --ignore-daemonsets --delete-emptydir-data",
+                "",
+                "# on node01 (change the repo line first, same as above)",
+                "sudo apt-mark unhold kubeadm && sudo apt-get install -y kubeadm='1.34.1-*' && sudo apt-mark hold kubeadm",
+                "sudo kubeadm upgrade node                      # NOT \"apply\"",
+                "sudo apt-mark unhold kubelet kubectl && sudo apt-get install -y kubelet='1.34.1-*' kubectl='1.34.1-*' && sudo apt-mark hold kubelet kubectl",
+                "sudo systemctl daemon-reload && sudo systemctl restart kubelet",
+                "",
+                "# back on control plane",
+                "kubectl uncordon node01",
+                "kubectl get nodes                               # VERSION shows v1.34.1"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "upgrade-traps",
+          "title": "Traps",
+          "blocks": [
+            {
+              "type": "traps",
+              "items": [
+                "Skipping a minor version. Not allowed.",
+                "Not changing the repo URL → \"version not found\".",
+                "<code>kubeadm upgrade apply</code> on a worker. Workers and extra control planes use <code>kubeadm upgrade node</code>.",
+                "Forgetting <code>systemctl restart kubelet</code> → <code>k get nodes</code> still shows the old version.",
+                "Take an <a href=\"#etcd\">etcd backup</a> before you start."
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "etcd",
+      "title": "etcd backup and restore",
+      "blocks": [
+        {
+          "type": "lead",
+          "text": "A <b>snapshot</b> is a photo of the cluster notebook. To restore, you copy the photo into a <b>new</b> folder and tell etcd to read that folder."
+        }
+      ],
+      "topics": [
+        {
+          "id": "etcd-paths",
+          "title": "Step 0. Get the cert paths (never guess them)",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "sudo grep -E 'cert-file|key-file|trusted-ca-file|listen-client|data-dir' /etc/kubernetes/manifests/etcd.yaml"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "etcd-backup",
+          "title": "Backup",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "sudo ETCDCTL_API=3 etcdctl --endpoints=https://127.0.0.1:2379 \\",
+                "  --cacert=/etc/kubernetes/pki/etcd/ca.crt \\",
+                "  --cert=/etc/kubernetes/pki/etcd/server.crt \\",
+                "  --key=/etc/kubernetes/pki/etcd/server.key \\",
+                "  snapshot save /opt/etcd-backup.db",
+                "",
+                "sudo etcdutl snapshot status /opt/etcd-backup.db -w table     # check it"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "Memory trick for the three TLS flags: <b>C</b>A, <b>C</b>ert, <b>K</b>ey → <code>--cacert --cert --key</code>."
+            }
+          ]
+        },
+        {
+          "id": "etcd-restore",
+          "title": "Restore (kubeadm, etcd as a static Pod)",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "# 1. restore into a NEW folder (offline, no certs needed)",
+                "sudo etcdutl snapshot restore /opt/etcd-backup.db --data-dir /var/lib/etcd-from-backup",
+                "# older tools: sudo ETCDCTL_API=3 etcdctl snapshot restore /opt/etcd-backup.db --data-dir /var/lib/etcd-from-backup",
+                "",
+                "# 2. point the etcd static Pod at the new folder",
+                "sudo vi /etc/kubernetes/manifests/etcd.yaml"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "Change only the hostPath of the <code>etcd-data</code> volume:"
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "  volumes:",
+                "  - hostPath:",
+                "      path: /var/lib/etcd-from-backup   # was /var/lib/etcd",
+                "      type: DirectoryOrCreate",
+                "    name: etcd-data"
+              ]
+            },
+            {
+              "type": "code",
+              "lines": [
+                "# 3. wait 1-2 minutes, the kubelet restarts etcd and the apiserver",
+                "watch sudo crictl ps",
+                "kubectl get pods -A          # your old objects are back"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "etcd-traps",
+          "title": "Traps",
+          "blocks": [
+            {
+              "type": "traps",
+              "items": [
+                "Missing TLS flags on <code>save</code> → <code>context deadline exceeded</code>.",
+                "Restoring into the existing <code>/var/lib/etcd</code> → mixed old and new data. Always use a new folder.",
+                "On kubeadm there is no <code>systemctl restart etcd</code>. etcd is a static Pod.",
+                "kubectl hangs right after the change. That is normal. Wait, and don't edit the file again."
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "workloads",
+      "title": "Workloads",
+      "blocks": [
+        {
+          "type": "lead",
+          "text": "A <b>Pod</b> is one or more containers that share an IP. You almost never create Pods by hand. A <b>controller</b> creates them and keeps them alive."
+        }
+      ],
+      "topics": [
+        {
+          "id": "wl-compare",
+          "title": "Which object do I use?",
+          "blocks": [
+            {
+              "type": "table",
+              "head": ["Object", "Use it when", "Pod names", "Storage", "Demo app"],
+              "rows": [
+                ["Deployment", "Stateless app, any copy is the same", "random (<code>web-7d9f-abcde</code>)", "shared or none", "frontend, backend"],
+                ["StatefulSet", "Each copy needs its own name and disk", "fixed (<code>db-0</code>, <code>db-1</code>)", "one PVC per Pod", "database"],
+                ["DaemonSet", "One Pod on every node", "per node", "usually hostPath", "log agent, kube-proxy, CNI"],
+                ["Job", "Run to the end once", "random", "", "DB migration"],
+                ["CronJob", "Run on a schedule", "random", "", "nightly backup"],
+                ["Static Pod", "kubelet runs it from a file, no API needed", "<code>name-nodename</code>", "", "apiserver, etcd"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "wl-deploy",
+          "title": "Deployment (frontend and backend)",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "k create ns shop",
+                "k -n shop create deployment frontend --image=nginx:1.27 --replicas=3 --port=80",
+                "k -n shop create deployment backend  --image=myshop/api:1.0 --replicas=2 --port=8080",
+                "",
+                "k -n shop scale deploy frontend --replicas=5",
+                "k -n shop set image deploy/frontend nginx=nginx:1.28     # rolling update",
+                "k -n shop rollout status deploy/frontend",
+                "k -n shop rollout history deploy/frontend",
+                "k -n shop rollout undo deploy/frontend                   # back to previous",
+                "k -n shop rollout undo deploy/frontend --to-revision=1"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "wl-strategy",
+          "title": "Rolling update strategy (how to set it)",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "<code>maxSurge</code> = how many extra Pods may exist during the update. <code>maxUnavailable</code> = how many may be down. Edit with <code>k -n shop edit deploy frontend</code>."
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "spec:",
+                "  replicas: 3",
+                "  strategy:",
+                "    type: RollingUpdate        # default. Other option: Recreate (kill all, then start all = downtime)",
+                "    rollingUpdate:",
+                "      maxSurge: 1              # max 4 Pods during the update",
+                "      maxUnavailable: 0        # never fewer than 3 ready",
+                "  minReadySeconds: 5           # a new Pod must be Ready 5s before it counts"
+              ]
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k -n shop annotate deploy frontend kubernetes.io/change-cause=\"nginx 1.28\"   # shows in rollout history",
+                "k -n shop rollout pause deploy/frontend     # make several changes, then",
+                "k -n shop rollout resume deploy/frontend",
+                "k -n shop rollout restart deploy/frontend   # new Pods, same spec (e.g. after a ConfigMap change)"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "wl-multi",
+          "title": "Multi-container Pods: init and sidecar containers",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "<b>Init containers</b> run first, one by one, and must finish before the app starts. A <b>sidecar</b> runs next to the app for its whole life (log shipper, proxy). Native sidecar = an init container with <code>restartPolicy: Always</code>."
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "apiVersion: v1",
+                "kind: Pod",
+                "metadata:",
+                "  name: backend",
+                "  namespace: shop",
+                "spec:",
+                "  initContainers:",
+                "  - name: wait-for-db                 # runs first, must exit 0",
+                "    image: busybox:1.36",
+                "    command: [\"sh\", \"-c\", \"until nslookup db; do echo waiting; sleep 2; done\"]",
+                "  - name: log-shipper                 # native sidecar: starts before the app, keeps running",
+                "    image: busybox:1.36",
+                "    restartPolicy: Always",
+                "    command: [\"sh\", \"-c\", \"tail -F /logs/app.log\"]",
+                "    volumeMounts:",
+                "    - name: logs",
+                "      mountPath: /logs",
+                "  containers:",
+                "  - name: api",
+                "    image: myshop/api:1.0",
+                "    volumeMounts:",
+                "    - name: logs",
+                "      mountPath: /logs                # both containers see the same folder",
+                "  volumes:",
+                "  - name: logs",
+                "    emptyDir: {}"
+              ]
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k -n shop logs backend -c wait-for-db          # logs of one container",
+                "k -n shop get pod backend                       # Init:0/2 while init containers run",
+                "k -n shop exec -it backend -c api -- sh"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "wl-scale",
+          "title": "Scaling: manual and automatic (HPA)",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "k -n shop scale deploy frontend --replicas=5",
+                "k -n shop autoscale deploy frontend --min=2 --max=10 --cpu-percent=70   # needs metrics-server and CPU requests",
+                "k -n shop get hpa"
+              ]
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "apiVersion: autoscaling/v2",
+                "kind: HorizontalPodAutoscaler",
+                "metadata:",
+                "  name: frontend",
+                "  namespace: shop",
+                "spec:",
+                "  scaleTargetRef:",
+                "    apiVersion: apps/v1",
+                "    kind: Deployment",
+                "    name: frontend",
+                "  minReplicas: 2",
+                "  maxReplicas: 10",
+                "  metrics:",
+                "  - type: Resource",
+                "    resource:",
+                "      name: cpu",
+                "      target:",
+                "        type: Utilization",
+                "        averageUtilization: 70        # % of the CPU request"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "HPA shows <code>&lt;unknown&gt;</code> targets → metrics-server is missing, or the Pods have no CPU requests."
+            }
+          ]
+        },
+        {
+          "id": "wl-pdb",
+          "title": "PodDisruptionBudget (protect Pods during drain)",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "A PDB says \"never take down more than this many Pods at once\" during voluntary actions like <code>drain</code>."
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k -n shop create pdb frontend-pdb --selector=app=frontend --min-available=2",
+                "# or --max-unavailable=1",
+                "k -n shop get pdb       # ALLOWED DISRUPTIONS 0 = drain will wait"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "wl-sts",
+          "title": "StatefulSet (database)",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "A StatefulSet is like numbered lockers. Locker <code>db-0</code> always gets the same name, the same DNS and the same disk, even after a restart."
+            },
+            {
+              "type": "list",
+              "items": [
+                "Pods start <b>in order</b> (0, 1, 2) and stop in reverse.",
+                "Needs a <b>headless Service</b> (<code>clusterIP: None</code>) for stable DNS: <code>db-0.db.shop.svc.cluster.local</code>.",
+                "<code>volumeClaimTemplates</code> makes one PVC per Pod (<code>data-db-0</code>, <code>data-db-1</code>). PVCs are <b>not</b> deleted when you scale down.",
+                "There is no <code>kubectl create statefulset</code>. Copy YAML from the docs page \"StatefulSets\"."
+              ]
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "apiVersion: v1",
+                "kind: Service",
+                "metadata:",
+                "  name: db",
+                "  namespace: shop",
+                "spec:",
+                "  clusterIP: None            # headless: DNS gives Pod IPs directly",
+                "  selector:",
+                "    app: db",
+                "  ports:",
+                "  - port: 5432",
+                "---",
+                "apiVersion: apps/v1",
+                "kind: StatefulSet",
+                "metadata:",
+                "  name: db",
+                "  namespace: shop",
+                "spec:",
+                "  serviceName: db            # must match the headless Service name",
+                "  replicas: 1",
+                "  selector:",
+                "    matchLabels:",
+                "      app: db",
+                "  template:",
+                "    metadata:",
+                "      labels:",
+                "        app: db              # must match selector",
+                "    spec:",
+                "      containers:",
+                "      - name: postgres",
+                "        image: postgres:16",
+                "        ports:",
+                "        - containerPort: 5432",
+                "        env:",
+                "        - name: POSTGRES_PASSWORD",
+                "          valueFrom:",
+                "            secretKeyRef:",
+                "              name: db-secret",
+                "              key: password",
+                "        volumeMounts:",
+                "        - name: data",
+                "          mountPath: /var/lib/postgresql/data",
+                "  volumeClaimTemplates:      # one PVC per Pod",
+                "  - metadata:",
+                "      name: data",
+                "    spec:",
+                "      accessModes: [\"ReadWriteOnce\"]",
+                "      storageClassName: standard",
+                "      resources:",
+                "        requests:",
+                "          storage: 1Gi"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "wl-ds",
+          "title": "DaemonSet (one Pod per node)",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "A DaemonSet is like a security guard on every floor. Add a node, and a guard appears there. Remove a node, and the guard leaves."
+            },
+            {
+              "type": "list",
+              "items": [
+                "There is no <code>kubectl create daemonset</code>. Trick: create a Deployment YAML, change <code>kind: DaemonSet</code>, and delete <code>replicas</code>, <code>strategy</code> and <code>status</code>.",
+                "To also run on control plane nodes, add a toleration for <code>node-role.kubernetes.io/control-plane</code>."
+              ]
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k -n shop create deployment log-agent --image=fluent/fluent-bit $do > ds.yaml",
+                "# edit: kind: DaemonSet, remove replicas/strategy/status"
+              ]
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "apiVersion: apps/v1",
+                "kind: DaemonSet",
+                "metadata:",
+                "  name: log-agent",
+                "  namespace: shop",
+                "spec:",
+                "  selector:",
+                "    matchLabels:",
+                "      app: log-agent",
+                "  template:",
+                "    metadata:",
+                "      labels:",
+                "        app: log-agent",
+                "    spec:",
+                "      tolerations:                          # also run on control plane",
+                "      - key: node-role.kubernetes.io/control-plane",
+                "        operator: Exists",
+                "        effect: NoSchedule",
+                "      containers:",
+                "      - name: fluent-bit",
+                "        image: fluent/fluent-bit",
+                "        volumeMounts:",
+                "        - name: varlog",
+                "          mountPath: /var/log",
+                "      volumes:",
+                "      - name: varlog",
+                "        hostPath:",
+                "          path: /var/log"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "Check: <code>k -n shop get ds</code> → DESIRED = number of nodes."
+            }
+          ]
+        },
+        {
+          "id": "wl-jobs",
+          "title": "Job and CronJob",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "k -n shop create job db-migrate --image=busybox -- sh -c 'echo migrating'",
+                "k -n shop create cronjob nightly-backup --image=busybox --schedule=\"0 2 * * *\" -- sh -c 'echo backup'",
+                "k -n shop create job test-run --from=cronjob/nightly-backup     # run a CronJob now"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "Make YAML with <code>$do</code>, then add the fields:"
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "apiVersion: batch/v1",
+                "kind: Job",
+                "metadata:",
+                "  name: db-migrate",
+                "  namespace: shop",
+                "spec:",
+                "  completions: 3               # run successfully 3 times in total",
+                "  parallelism: 2               # at most 2 Pods at the same time",
+                "  backoffLimit: 4              # give up after 4 failures",
+                "  activeDeadlineSeconds: 120   # kill the Job after 2 minutes",
+                "  ttlSecondsAfterFinished: 300 # delete the Job 5 min after it ends",
+                "  template:",
+                "    spec:",
+                "      restartPolicy: Never     # Job Pods: Never or OnFailure (never Always)",
+                "      containers:",
+                "      - name: migrate",
+                "        image: busybox:1.36",
+                "        command: [\"sh\", \"-c\", \"echo migrating; sleep 5\"]"
+              ]
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "apiVersion: batch/v1",
+                "kind: CronJob",
+                "metadata:",
+                "  name: nightly-backup",
+                "  namespace: shop",
+                "spec:",
+                "  schedule: \"0 2 * * *\"            # min hour day month weekday -> 02:00 every day",
+                "  concurrencyPolicy: Forbid        # Allow | Forbid | Replace (if the last run is still going)",
+                "  successfulJobsHistoryLimit: 3",
+                "  failedJobsHistoryLimit: 1",
+                "  startingDeadlineSeconds: 60",
+                "  jobTemplate:                     # a Job spec goes here",
+                "    spec:",
+                "      backoffLimit: 2",
+                "      template:",
+                "        spec:",
+                "          restartPolicy: OnFailure",
+                "          containers:",
+                "          - name: backup",
+                "            image: busybox:1.36",
+                "            command: [\"sh\", \"-c\", \"echo backup\"]"
+              ]
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k -n shop get jobs,cronjobs",
+                "k -n shop get pods -l job-name=db-migrate",
+                "k -n shop logs job/db-migrate"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "wl-static",
+          "title": "Static Pods",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "grep staticPodPath /var/lib/kubelet/config.yaml       # usually /etc/kubernetes/manifests",
+                "k run static-web --image=nginx $do > /etc/kubernetes/manifests/static-web.yaml"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "To delete it, remove the file on that node. <code>kubectl delete pod</code> does not work (it comes back)."
+            }
+          ]
+        },
+        {
+          "id": "wl-probes",
+          "title": "Probes (is the app healthy?)",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "The kubelet asks the container a question again and again. Probes go <b>inside a container</b>, at the same level as <code>image</code>."
+            },
+            {
+              "type": "table",
+              "head": ["Probe", "Question", "If it fails"],
+              "rows": [
+                ["startupProbe", "Has the app finished starting?", "Other probes wait. After failureThreshold, container restarted"],
+                ["readinessProbe", "Can it take traffic now?", "Removed from Service endpoints (no restart)"],
+                ["livenessProbe", "Is it stuck?", "Container is restarted"]
+              ]
+            },
+            {
+              "type": "text",
+              "text": "<b>Four ways to check:</b> <code>httpGet</code> (2xx/3xx = OK), <code>tcpSocket</code> (port opens = OK), <code>exec</code> (command exits 0 = OK), <code>grpc</code>."
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "apiVersion: apps/v1",
+                "kind: Deployment",
+                "metadata:",
+                "  name: backend",
+                "  namespace: shop",
+                "spec:",
+                "  replicas: 2",
+                "  selector:",
+                "    matchLabels: {app: backend}",
+                "  template:",
+                "    metadata:",
+                "      labels: {app: backend}",
+                "    spec:",
+                "      containers:",
+                "      - name: api",
+                "        image: myshop/api:1.0",
+                "        ports:",
+                "        - containerPort: 8080",
+                "        startupProbe:              # give a slow app up to 30 x 5s = 150s to start",
+                "          httpGet:",
+                "            path: /healthz",
+                "            port: 8080",
+                "          failureThreshold: 30",
+                "          periodSeconds: 5",
+                "        readinessProbe:            # only send traffic when /ready answers",
+                "          httpGet:",
+                "            path: /ready",
+                "            port: 8080",
+                "          initialDelaySeconds: 5   # wait before the first check",
+                "          periodSeconds: 10        # check every 10s",
+                "          failureThreshold: 3      # 3 fails in a row = not ready",
+                "        livenessProbe:             # restart if the port stops answering",
+                "          tcpSocket:",
+                "            port: 8080",
+                "          periodSeconds: 15",
+                "          timeoutSeconds: 2        # each check may take 2s max"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "An <code>exec</code> probe, useful for the database:"
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "        livenessProbe:",
+                "          exec:",
+                "            command: [\"pg_isready\", \"-U\", \"postgres\"]",
+                "          initialDelaySeconds: 15",
+                "          periodSeconds: 10"
+              ]
+            },
+            {
+              "type": "table",
+              "head": ["Field", "Default", "Meaning"],
+              "rows": [
+                ["initialDelaySeconds", "0", "Wait before the first check"],
+                ["periodSeconds", "10", "Time between checks"],
+                ["timeoutSeconds", "1", "How long one check may take"],
+                ["failureThreshold", "3", "Fails in a row before action"],
+                ["successThreshold", "1", "Passes in a row to be OK again (must be 1 for liveness and startup)"]
+              ]
+            },
+            {
+              "type": "text",
+              "text": "Check it:"
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k -n shop describe pod -l app=backend | grep -A3 -E 'Liveness|Readiness|Startup'",
+                "k -n shop get pods            # READY 0/1 = readiness failing; RESTARTS going up = liveness failing",
+                "k -n shop get events --field-selector reason=Unhealthy"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "wl-traps",
+          "title": "Traps",
+          "blocks": [
+            {
+              "type": "traps",
+              "items": [
+                "Selector labels and template labels don't match → the Deployment is rejected.",
+                "StatefulSet <code>serviceName</code> doesn't match the headless Service → no Pod DNS names.",
+                "<code>set image</code> changes the live object, not your YAML file.",
+                "Forgetting <code>-n shop</code>. Always check the namespace first."
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "scheduling",
+      "title": "Scheduling",
+      "blocks": [
+        {
+          "type": "lead",
+          "text": "The scheduler <b>filters</b> out nodes that can't run the Pod, <b>scores</b> the rest, and picks the best. It only looks at <b>requests</b>, not limits and not real usage."
+        }
+      ],
+      "topics": [
+        {
+          "id": "sch-tools",
+          "title": "The tools at a glance",
+          "blocks": [
+            {
+              "type": "table",
+              "head": ["Tool", "Set on", "Effect", "Analogy"],
+              "rows": [
+                ["Taint", "<b>node</b>", "Keeps Pods away", "\"No entry\" sign on a door"],
+                ["Toleration", "<b>Pod</b>", "Allowed past that taint (not forced there)", "Entry pass"],
+                ["nodeSelector", "Pod", "Only nodes with this label", "\"Only floor 3\""],
+                ["nodeAffinity", "Pod", "Like nodeSelector, with rules (required or preferred)", "\"Floor 3 or 4, prefer 3\""],
+                ["podAffinity / podAntiAffinity", "Pod", "Near or away from other Pods", "\"Sit with / away from team X\""],
+                ["nodeName", "Pod", "Skips the scheduler, goes to this node", "Reserved seat"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sch-taints",
+          "title": "Taints and tolerations",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "k taint node node01 tier=db:NoSchedule          # add",
+                "k taint node node01 tier=db:NoSchedule-         # remove (note the minus)",
+                "k describe node node01 | grep -i taint"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "Effects: <code>NoSchedule</code> (no new Pods), <code>PreferNoSchedule</code> (try to avoid), <code>NoExecute</code> (also evicts running Pods)."
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "# in the db Pod spec (spec.template.spec for a Deployment/StatefulSet)",
+                "tolerations:",
+                "- key: tier",
+                "  operator: Equal          # key, value and effect must all match the taint",
+                "  value: db",
+                "  effect: NoSchedule",
+                "- key: tier",
+                "  operator: Exists         # Exists = any value, so no \"value:\" line",
+                "  effect: NoExecute",
+                "  tolerationSeconds: 60    # stay 60s on a NoExecute node, then leave"
+              ]
+            },
+            {
+              "type": "note",
+              "text": "To <b>force</b> the db onto node01: taint node01 AND add nodeAffinity (or nodeSelector) to the db Pod. A toleration alone does not pull a Pod to a node."
+            }
+          ]
+        },
+        {
+          "id": "sch-selector",
+          "title": "nodeSelector and nodeName (the simple ways)",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "k label node node01 disk=ssd",
+                "k get nodes --show-labels | grep disk",
+                "k label node node01 disk-          # remove the label"
+              ]
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "spec:",
+                "  nodeSelector:            # only nodes with ALL these labels",
+                "    disk: ssd",
+                "  containers:",
+                "  - name: postgres",
+                "    image: postgres:16"
+              ]
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "spec:",
+                "  nodeName: node01         # no scheduler at all; ignores taints. Can't be changed on a running Pod",
+                "  containers:",
+                "  - name: web",
+                "    image: nginx"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sch-affinity",
+          "title": "Node affinity",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Two kinds: <b>required</b> (hard rule, Pod stays Pending if no match) and <b>preferred</b> (soft rule with a weight 1-100)."
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "affinity:",
+                "  nodeAffinity:",
+                "    requiredDuringSchedulingIgnoredDuringExecution:   # hard rule",
+                "      nodeSelectorTerms:",
+                "      - matchExpressions:",
+                "        - key: disk",
+                "          operator: In           # In, NotIn, Exists, DoesNotExist, Gt, Lt",
+                "          values: [\"ssd\"]",
+                "    preferredDuringSchedulingIgnoredDuringExecution:  # soft rule",
+                "    - weight: 80",
+                "      preference:",
+                "        matchExpressions:",
+                "        - key: topology.kubernetes.io/zone",
+                "          operator: In",
+                "          values: [\"zone-a\"]"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "\"IgnoredDuringExecution\" = if the label is removed later, running Pods stay."
+            }
+          ]
+        },
+        {
+          "id": "sch-anti",
+          "title": "Spread the frontend across nodes (anti-affinity)",
+          "blocks": [
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "affinity:",
+                "  podAntiAffinity:",
+                "    requiredDuringSchedulingIgnoredDuringExecution:",
+                "    - labelSelector:",
+                "        matchLabels:",
+                "          app: frontend",
+                "      topologyKey: kubernetes.io/hostname   # max one frontend Pod per node"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sch-resources",
+          "title": "Resources: requests and limits",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Goes inside each container, at the same level as <code>image</code>."
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "resources:",
+                "  requests:          # used for scheduling",
+                "    cpu: 100m        # 0.1 CPU",
+                "    memory: 128Mi",
+                "  limits:            # hard cap",
+                "    cpu: 500m        # over limit -> slowed (throttled)",
+                "    memory: 256Mi    # over limit -> killed (OOMKilled)"
+              ]
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k -n shop set resources deploy backend --requests=cpu=100m,memory=128Mi --limits=cpu=500m,memory=256Mi",
+                "k top nodes ; k top pods -n shop          # needs metrics-server"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sch-limitrange",
+          "title": "LimitRange (defaults for each container)",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Gives containers default requests and limits if they don't set them, and min/max values. Only applies to <b>new</b> Pods."
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "apiVersion: v1",
+                "kind: LimitRange",
+                "metadata:",
+                "  name: shop-limits",
+                "  namespace: shop",
+                "spec:",
+                "  limits:",
+                "  - type: Container",
+                "    defaultRequest:        # used when a container sets no request",
+                "      cpu: 100m",
+                "      memory: 128Mi",
+                "    default:               # used when a container sets no limit",
+                "      cpu: 500m",
+                "      memory: 256Mi",
+                "    max:",
+                "      cpu: \"1\"",
+                "      memory: 512Mi",
+                "    min:",
+                "      cpu: 50m"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sch-quota",
+          "title": "ResourceQuota (total for the namespace)",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "k -n shop create quota shop-q --hard=pods=10,requests.cpu=2,requests.memory=4Gi,limits.cpu=4,limits.memory=8Gi",
+                "k -n shop describe quota shop-q          # Used vs Hard"
+              ]
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "apiVersion: v1",
+                "kind: ResourceQuota",
+                "metadata:",
+                "  name: shop-q",
+                "  namespace: shop",
+                "spec:",
+                "  hard:",
+                "    pods: \"10\"",
+                "    requests.cpu: \"2\"",
+                "    requests.memory: 4Gi",
+                "    limits.cpu: \"4\"",
+                "    limits.memory: 8Gi",
+                "    persistentvolumeclaims: \"5\"",
+                "    services.nodeports: \"0\""
+              ]
+            },
+            {
+              "type": "text",
+              "text": "With a CPU/memory quota, every new Pod <b>must</b> set requests/limits (or get them from a LimitRange), or it is rejected: <code>forbidden: exceeded quota</code> / <code>must specify limits</code>."
+            }
+          ]
+        },
+        {
+          "id": "sch-qos",
+          "title": "QoS classes",
+          "blocks": [
+            {
+              "type": "table",
+              "head": ["Class", "When", "Evicted"],
+              "rows": [
+                ["Guaranteed", "every container: requests = limits for CPU and memory", "last"],
+                ["Burstable", "some requests or limits set", "middle"],
+                ["BestEffort", "nothing set", "first"]
+              ]
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k -n shop get pod db-0 -o jsonpath='{.status.qosClass}'"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sch-priority",
+          "title": "PriorityClass (who wins when the cluster is full)",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "k create priorityclass high-prio --value=1000000 --description=\"shop database\"",
+                "k get priorityclass"
+              ]
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "apiVersion: scheduling.k8s.io/v1",
+                "kind: PriorityClass",
+                "metadata:",
+                "  name: high-prio",
+                "value: 1000000                 # bigger = more important",
+                "globalDefault: false",
+                "preemptionPolicy: PreemptLowerPriority",
+                "---",
+                "# use it in the Pod spec",
+                "spec:",
+                "  priorityClassName: high-prio"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "A high-priority Pod that can't fit may <b>preempt</b> (evict) lower-priority Pods."
+            }
+          ]
+        },
+        {
+          "id": "sch-traps",
+          "title": "Traps",
+          "blocks": [
+            {
+              "type": "traps",
+              "items": [
+                "Pod Pending with <code>Insufficient cpu</code> → requests are too big, or the node is full.",
+                "Pod Pending with <code>untolerated taint</code> → add the toleration, or remove the taint.",
+                "Control plane nodes have the taint <code>node-role.kubernetes.io/control-plane:NoSchedule</code>. That is why normal Pods don't run there."
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "security",
+      "title": "Config and security",
+      "blocks": [],
+      "topics": [
+        {
+          "id": "sec-config",
+          "title": "ConfigMaps and Secrets",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "A <b>ConfigMap</b> holds normal settings. A <b>Secret</b> holds passwords. Secrets are only <b>base64-encoded, not encrypted</b>, unless encryption at rest is turned on."
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k -n shop create configmap backend-config --from-literal=DB_HOST=db-0.db --from-literal=LOG_LEVEL=info",
+                "k -n shop create secret generic db-secret --from-literal=password=S3cret!",
+                "k -n shop get secret db-secret -o jsonpath='{.data.password}' | base64 -d"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "Three ways to use them in a Pod:"
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "# 1. all keys as env vars",
+                "envFrom:",
+                "- configMapRef:",
+                "    name: backend-config",
+                "# 2. one key as one env var",
+                "env:",
+                "- name: DB_PASSWORD",
+                "  valueFrom:",
+                "    secretKeyRef:",
+                "      name: db-secret",
+                "      key: password",
+                "# 3. as files in a volume (each key = one file)"
+              ]
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "spec:",
+                "  containers:",
+                "  - name: api",
+                "    image: myshop/api:1.0",
+                "    envFrom:",
+                "    - configMapRef:",
+                "        name: backend-config",
+                "    - secretRef:",
+                "        name: db-secret",
+                "    volumeMounts:",
+                "    - name: cfg",
+                "      mountPath: /etc/backend          # files: /etc/backend/DB_HOST, /etc/backend/LOG_LEVEL",
+                "      readOnly: true",
+                "    - name: creds",
+                "      mountPath: /etc/creds",
+                "      readOnly: true",
+                "  volumes:",
+                "  - name: cfg",
+                "    configMap:",
+                "      name: backend-config",
+                "  - name: creds",
+                "    secret:",
+                "      secretName: db-secret            # note: secretName, not name",
+                "      defaultMode: 0400",
+                "  - name: one-file",
+                "    configMap:",
+                "      name: backend-config",
+                "      items:                           # only some keys, with a file name you choose",
+                "      - key: LOG_LEVEL",
+                "        path: log-level.txt"
+              ]
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k -n shop create configmap nginx-conf --from-file=nginx.conf     # key = file name",
+                "k -n shop create secret tls shop-tls --cert=tls.crt --key=tls.key",
+                "k -n shop create secret docker-registry regcred --docker-server=reg.io --docker-username=u --docker-password=p",
+                "k -n shop exec deploy/backend -- env | grep DB_",
+                "k -n shop exec deploy/backend -- ls /etc/backend"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "Env vars don't update when the ConfigMap changes. Volume files do (after a short delay), except with <code>subPath</code>. For env changes: <code>k rollout restart deploy/backend</code>."
+            }
+          ]
+        },
+        {
+          "id": "sec-rbac",
+          "title": "RBAC (who can do what)",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "RBAC is like keys in an office. A <b>Role</b> is a key ring (which doors). A <b>RoleBinding</b> gives the key ring to a person."
+            },
+            {
+              "type": "table",
+              "head": ["Object", "Scope", "Gives to"],
+              "rows": [
+                ["Role", "one namespace", ""],
+                ["ClusterRole", "whole cluster (or reused in namespaces)", ""],
+                ["RoleBinding", "one namespace", "user, group or ServiceAccount"],
+                ["ClusterRoleBinding", "whole cluster", "user, group or ServiceAccount"]
+              ]
+            },
+            {
+              "type": "code",
+              "lines": [
+                "# backend may read Pods and ConfigMaps in shop",
+                "k -n shop create serviceaccount backend-sa",
+                "k -n shop create role backend-read --verb=get,list,watch --resource=pods,configmaps",
+                "k -n shop create rolebinding backend-read-rb --role=backend-read --serviceaccount=shop:backend-sa",
+                "",
+                "# test it",
+                "k auth can-i list pods -n shop --as=system:serviceaccount:shop:backend-sa     # yes",
+                "k auth can-i delete pods -n shop --as=system:serviceaccount:shop:backend-sa   # no",
+                "",
+                "# cluster-wide example",
+                "k create clusterrole node-reader --verb=get,list --resource=nodes",
+                "k create clusterrolebinding node-reader-rb --clusterrole=node-reader --user=lasa"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "The same Role and RoleBinding as YAML:"
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "apiVersion: rbac.authorization.k8s.io/v1",
+                "kind: Role",
+                "metadata:",
+                "  name: backend-read",
+                "  namespace: shop",
+                "rules:",
+                "- apiGroups: [\"\"]                 # \"\" = core group (pods, services, configmaps, secrets)",
+                "  resources: [\"pods\", \"configmaps\"]",
+                "  verbs: [\"get\", \"list\", \"watch\"]",
+                "- apiGroups: [\"apps\"]             # deployments, statefulsets, daemonsets",
+                "  resources: [\"deployments\"]",
+                "  resourceNames: [\"backend\"]      # only this one object",
+                "  verbs: [\"get\", \"update\"]",
+                "---",
+                "apiVersion: rbac.authorization.k8s.io/v1",
+                "kind: RoleBinding",
+                "metadata:",
+                "  name: backend-read-rb",
+                "  namespace: shop",
+                "subjects:",
+                "- kind: ServiceAccount",
+                "  name: backend-sa",
+                "  namespace: shop",
+                "roleRef:                          # can't be changed later: delete and recreate",
+                "  kind: Role",
+                "  name: backend-read",
+                "  apiGroup: rbac.authorization.k8s.io"
+              ]
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k api-resources -o wide | grep -i deploy        # find the apiGroup and verbs of a resource",
+                "k auth can-i --list -n shop --as=system:serviceaccount:shop:backend-sa",
+                "k -n shop set serviceaccount deploy/backend backend-sa     # use the SA in the Deployment",
+                "k -n shop create token backend-sa                          # short-lived token for the SA"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "In YAML the Pod uses <code>spec.serviceAccountName: backend-sa</code>. To stop the token being mounted: <code>automountServiceAccountToken: false</code>."
+            }
+          ]
+        },
+        {
+          "id": "sec-certs",
+          "title": "Certificates and a new user",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "# 1. user makes a key and a request",
+                "openssl genrsa -out lasa.key 2048",
+                "openssl req -new -key lasa.key -subj \"/CN=lasa/O=dev\" -out lasa.csr",
+                "",
+                "# 2. send it to Kubernetes as a CSR object",
+                "cat <<EOF | k apply -f -",
+                "apiVersion: certificates.k8s.io/v1",
+                "kind: CertificateSigningRequest",
+                "metadata:",
+                "  name: lasa",
+                "spec:",
+                "  request: $(base64 -w0 lasa.csr)",
+                "  signerName: kubernetes.io/kube-apiserver-client",
+                "  usages: [\"client auth\"]",
+                "EOF",
+                "",
+                "# 3. approve and get the cert",
+                "k certificate approve lasa",
+                "k get csr lasa -o jsonpath='{.status.certificate}' | base64 -d > lasa.crt",
+                "",
+                "# check certificate expiry on kubeadm",
+                "sudo kubeadm certs check-expiration",
+                "sudo kubeadm certs renew all        # then restart control plane Pods"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "CN = user name, O = group."
+            }
+          ]
+        },
+        {
+          "id": "sec-kubeconfig",
+          "title": "kubeconfig (which cluster, which user)",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "A kubeconfig has three lists: <b>clusters</b>, <b>users</b> and <b>contexts</b> (a context = cluster + user + namespace)."
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k config get-contexts",
+                "k config use-context prod                       # ALWAYS check you are on the right cluster first",
+                "k config set-context --current --namespace=shop",
+                "k config view --minify",
+                "k --kubeconfig=/root/my.conf get nodes"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "Add the new user <code>lasa</code> (from the certificate steps) to a kubeconfig:"
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k config set-credentials lasa --client-certificate=lasa.crt --client-key=lasa.key --embed-certs=true",
+                "k config set-context lasa@kubernetes --cluster=kubernetes --user=lasa --namespace=shop",
+                "k config use-context lasa@kubernetes",
+                "k auth whoami                      # shows who you are now",
+                "# a new cluster entry, if needed:",
+                "k config set-cluster prod --server=https://10.0.0.10:6443 --certificate-authority=ca.crt --embed-certs=true"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sec-ctx",
+          "title": "SecurityContext (how the container runs)",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Two levels: <b>Pod</b> level (applies to all containers) and <b>container</b> level (wins over Pod level). Some fields exist only at container level."
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "apiVersion: v1",
+                "kind: Pod",
+                "metadata:",
+                "  name: secure-web",
+                "  namespace: shop",
+                "spec:",
+                "  securityContext:                 # Pod level",
+                "    runAsUser: 1000                # process user ID",
+                "    runAsGroup: 3000",
+                "    fsGroup: 2000                  # group owner of mounted volumes",
+                "    runAsNonRoot: true",
+                "  containers:",
+                "  - name: web",
+                "    image: nginxinc/nginx-unprivileged",
+                "    securityContext:               # container level (overrides Pod level)",
+                "      runAsUser: 2000",
+                "      allowPrivilegeEscalation: false",
+                "      readOnlyRootFilesystem: true",
+                "      privileged: false",
+                "      capabilities:                # container level only",
+                "        add: [\"NET_BIND_SERVICE\"]",
+                "        drop: [\"ALL\"]"
+              ]
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k -n shop exec secure-web -- id           # uid=2000 gid=3000 groups=2000"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "<b>Pod Security Admission</b> blocks unsafe Pods per namespace, with a label:"
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k label ns shop pod-security.kubernetes.io/enforce=restricted     # privileged | baseline | restricted"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sec-traps",
+          "title": "Traps",
+          "blocks": [
+            {
+              "type": "traps",
+              "items": [
+                "RoleBinding in the wrong namespace → <code>can-i</code> says no.",
+                "The ServiceAccount format in <code>--as</code> is <code>system:serviceaccount:&lt;ns&gt;:&lt;name&gt;</code>.",
+                "Forgetting <code>-w0</code> with base64 → the CSR request has line breaks and fails."
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "networking",
+      "title": "Networking",
+      "blocks": [
+        {
+          "type": "lead",
+          "text": "The rules: every Pod gets its own IP, every Pod can reach every other Pod (until a NetworkPolicy says no), and Pods are found by <b>Service names</b>, not IPs."
+        }
+      ],
+      "topics": [
+        {
+          "id": "net-svc",
+          "title": "Services",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "A Service is like a reception desk. Pods come and go, but the desk number (ClusterIP) and name stay the same. It finds Pods by <b>labels</b>."
+            },
+            {
+              "type": "table",
+              "head": ["Type", "Reachable from", "Demo app"],
+              "rows": [
+                ["ClusterIP (default)", "inside the cluster only", "backend, db"],
+                ["NodePort", "<code>&lt;any-node-IP&gt;:30000-32767</code>", "quick test of frontend"],
+                ["LoadBalancer", "cloud load balancer IP (needs a cloud controller or MetalLB)", "frontend in the cloud"],
+                ["Headless (<code>clusterIP: None</code>)", "DNS returns Pod IPs", "db StatefulSet"],
+                ["ExternalName", "DNS alias to an outside name", "external payment API"]
+              ]
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k -n shop expose deploy frontend --port=80 --target-port=80              # ClusterIP",
+                "k -n shop expose deploy backend  --port=8080 --target-port=8080",
+                "k -n shop expose deploy frontend --name=frontend-np --type=NodePort --port=80",
+                "k -n shop get endpointslices                    # which Pod IPs are behind each Service"
+              ]
+            },
+            {
+              "type": "note",
+              "text": "<b>Ports in simple words:</b> <code>port</code> = the Service's port. <code>targetPort</code> = the container's port. <code>nodePort</code> = the port on every node."
+            },
+            {
+              "type": "text",
+              "text": "Service YAML (when you need a fixed nodePort, named ports, or a custom selector):"
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "apiVersion: v1",
+                "kind: Service",
+                "metadata:",
+                "  name: frontend-np",
+                "  namespace: shop",
+                "spec:",
+                "  type: NodePort",
+                "  selector:",
+                "    app: frontend              # must match the Pod labels",
+                "  ports:",
+                "  - name: http",
+                "    protocol: TCP",
+                "    port: 80                   # Service port",
+                "    targetPort: 80             # container port (number or port name)",
+                "    nodePort: 30080            # 30000-32767; leave out for a random one",
+                "---",
+                "apiVersion: v1",
+                "kind: Service",
+                "metadata:",
+                "  name: payments",
+                "  namespace: shop",
+                "spec:",
+                "  type: ExternalName",
+                "  externalName: api.payments.example.com   # DNS CNAME, no selector, no Pods"
+              ]
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k -n shop get svc frontend-np -o wide",
+                "curl http://<node-ip>:30080                  # test a NodePort from outside",
+                "k -n shop run t --image=busybox:1.36 --rm -it --restart=Never -- wget -qO- frontend"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "net-dns",
+          "title": "CoreDNS (names)",
+          "blocks": [
+            {
+              "type": "code",
+              "lang": "text",
+              "lines": [
+                "Service:            backend.shop.svc.cluster.local     (short: backend, inside ns shop)",
+                "Pod (StatefulSet):  db-0.db.shop.svc.cluster.local"
+              ]
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k -n shop run dns-test --image=busybox:1.36 --rm -it --restart=Never -- nslookup backend",
+                "k -n kube-system get pods -l k8s-app=kube-dns",
+                "k -n kube-system get cm coredns -o yaml          # the Corefile",
+                "k -n shop exec deploy/backend -- cat /etc/resolv.conf   # nameserver 10.96.0.10, search shop.svc.cluster.local ..."
+              ]
+            },
+            {
+              "type": "text",
+              "text": "Part of the Corefile. To change DNS, edit this ConfigMap, then restart CoreDNS:"
+            },
+            {
+              "type": "code",
+              "lang": "nginx",
+              "lines": [
+                ".:53 {",
+                "    errors",
+                "    health",
+                "    kubernetes cluster.local in-addr.arpa ip6.arpa {   # cluster domain",
+                "       pods insecure",
+                "       fallthrough in-addr.arpa ip6.arpa",
+                "    }",
+                "    forward . /etc/resolv.conf     # outside names go to the node's DNS",
+                "    cache 30",
+                "    reload",
+                "}"
+              ]
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k -n kube-system edit cm coredns",
+                "k -n kube-system rollout restart deploy coredns"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "net-ingress",
+          "title": "Ingress (HTTP routing into the cluster)",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "An Ingress is a building's main entrance with signs: <code>/</code> goes to the frontend, <code>/api</code> goes to the backend. It needs an <b>Ingress controller</b> (for example ingress-nginx) to work."
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k -n shop create ingress shop-ing --class=nginx \\",
+                "  --rule=\"shop.example.com/*=frontend:80\" \\",
+                "  --rule=\"shop.example.com/api*=backend:8080\""
+              ]
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "apiVersion: networking.k8s.io/v1",
+                "kind: Ingress",
+                "metadata:",
+                "  name: shop-ing",
+                "  namespace: shop",
+                "spec:",
+                "  ingressClassName: nginx",
+                "  rules:",
+                "  - host: shop.example.com",
+                "    http:",
+                "      paths:",
+                "      - path: /",
+                "        pathType: Prefix",
+                "        backend:",
+                "          service:",
+                "            name: frontend",
+                "            port:",
+                "              number: 80",
+                "      - path: /api",
+                "        pathType: Prefix",
+                "        backend:",
+                "          service:",
+                "            name: backend",
+                "            port:",
+                "              number: 8080"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "Add HTTPS: put a TLS Secret in the same namespace and add a <code>tls</code> block under <code>spec</code>:"
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k -n shop create secret tls shop-tls --cert=tls.crt --key=tls.key"
+              ]
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "spec:",
+                "  ingressClassName: nginx",
+                "  tls:",
+                "  - hosts: [\"shop.example.com\"]",
+                "    secretName: shop-tls",
+                "  rules:",
+                "  ..."
+              ]
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k get ingressclass",
+                "k -n shop get ingress                  # ADDRESS should fill in",
+                "k -n shop describe ingress shop-ing    # backends and their endpoints",
+                "curl -H \"Host: shop.example.com\" http://<ingress-ip>/api"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "net-gateway",
+          "title": "Gateway API",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "The newer alternative to Ingress. Three parts: <b>GatewayClass</b> (which controller, made by the installer), <b>Gateway</b> (the entrance and its ports), <b>HTTPRoute</b> (the signs). A Gateway controller (for example Envoy Gateway or NGINX Gateway Fabric) must be installed."
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k get gatewayclass                     # find the class name"
+              ]
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "apiVersion: gateway.networking.k8s.io/v1",
+                "kind: Gateway",
+                "metadata:",
+                "  name: shop-gateway",
+                "  namespace: shop",
+                "spec:",
+                "  gatewayClassName: nginx              # from k get gatewayclass",
+                "  listeners:",
+                "  - name: http",
+                "    protocol: HTTP",
+                "    port: 80",
+                "  - name: https",
+                "    protocol: HTTPS",
+                "    port: 443",
+                "    hostname: shop.example.com",
+                "    tls:",
+                "      mode: Terminate",
+                "      certificateRefs:",
+                "      - name: shop-tls                 # TLS Secret",
+                "    allowedRoutes:",
+                "      namespaces:",
+                "        from: Same"
+              ]
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "apiVersion: gateway.networking.k8s.io/v1",
+                "kind: HTTPRoute",
+                "metadata:",
+                "  name: shop-route",
+                "  namespace: shop",
+                "spec:",
+                "  parentRefs:",
+                "  - name: shop-gateway          # the Gateway object",
+                "  hostnames: [\"shop.example.com\"]",
+                "  rules:",
+                "  - matches:",
+                "    - path: {type: PathPrefix, value: /api}",
+                "    backendRefs:",
+                "    - name: backend",
+                "      port: 8080",
+                "  - backendRefs:",
+                "    - name: frontend",
+                "      port: 80"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "Traffic split (canary), 90% old and 10% new:"
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "  rules:",
+                "  - backendRefs:",
+                "    - name: frontend",
+                "      port: 80",
+                "      weight: 90",
+                "    - name: frontend-v2",
+                "      port: 80",
+                "      weight: 10"
+              ]
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k -n shop get gateway,httproute",
+                "k -n shop describe httproute shop-route      # Accepted / ResolvedRefs conditions"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "net-policy",
+          "title": "NetworkPolicy (firewall for Pods)",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Once a Pod is selected by any policy, only traffic that a policy allows can reach it. Your CNI must support it (Calico or Cilium; not Flannel)."
+            },
+            {
+              "type": "text",
+              "text": "Demo: only the backend may talk to the db, on port 5432."
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "apiVersion: networking.k8s.io/v1",
+                "kind: NetworkPolicy",
+                "metadata:",
+                "  name: db-allow-backend",
+                "  namespace: shop",
+                "spec:",
+                "  podSelector:",
+                "    matchLabels:",
+                "      app: db                 # protect the db Pods",
+                "  policyTypes: [\"Ingress\"]",
+                "  ingress:",
+                "  - from:",
+                "    - podSelector:",
+                "        matchLabels:",
+                "          app: backend        # only from backend Pods in the SAME namespace",
+                "    ports:",
+                "    - protocol: TCP",
+                "      port: 5432"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "Deny all incoming traffic in a namespace by default:"
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "apiVersion: networking.k8s.io/v1",
+                "kind: NetworkPolicy",
+                "metadata:",
+                "  name: default-deny-ingress",
+                "  namespace: shop",
+                "spec:",
+                "  podSelector: {}             # all Pods",
+                "  policyTypes: [\"Ingress\"]"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "Allow from another namespace, and control outgoing (egress) traffic:"
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "apiVersion: networking.k8s.io/v1",
+                "kind: NetworkPolicy",
+                "metadata:",
+                "  name: backend-policy",
+                "  namespace: shop",
+                "spec:",
+                "  podSelector:",
+                "    matchLabels:",
+                "      app: backend",
+                "  policyTypes: [\"Ingress\", \"Egress\"]",
+                "  ingress:",
+                "  - from:",
+                "    - namespaceSelector:                 # Pods in namespace \"monitoring\"",
+                "        matchLabels:",
+                "          kubernetes.io/metadata.name: monitoring",
+                "      podSelector:                       # AND label app=prometheus (same item, no dash)",
+                "        matchLabels:",
+                "          app: prometheus",
+                "    - podSelector:                       # OR frontend Pods in shop (new dash)",
+                "        matchLabels:",
+                "          app: frontend",
+                "    ports:",
+                "    - port: 8080",
+                "  egress:",
+                "  - to:",
+                "    - podSelector:",
+                "        matchLabels:",
+                "          app: db",
+                "    ports:",
+                "    - port: 5432",
+                "  - to:                                  # always allow DNS when you limit egress",
+                "    - namespaceSelector: {}",
+                "      podSelector:",
+                "        matchLabels:",
+                "          k8s-app: kube-dns",
+                "    ports:",
+                "    - port: 53",
+                "      protocol: UDP",
+                "    - port: 53",
+                "      protocol: TCP",
+                "  - to:",
+                "    - ipBlock:                           # an outside IP range",
+                "        cidr: 203.0.113.0/24"
+              ]
+            },
+            {
+              "type": "note",
+              "text": "<b>Watch out:</b> in <code>from:</code>, a <code>namespaceSelector</code> and <code>podSelector</code> in the <b>same</b> list item = AND. In <b>two</b> items (two dashes) = OR."
+            },
+            {
+              "type": "text",
+              "text": "Test a policy:"
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k -n shop get netpol",
+                "k -n shop describe netpol db-allow-backend",
+                "k -n shop exec deploy/backend  -- nc -zv -w 2 db 5432     # should work",
+                "k -n shop exec deploy/frontend -- nc -zv -w 2 db 5432     # should time out",
+                "k get ns --show-labels                                     # labels to use in namespaceSelector"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "net-traps",
+          "title": "Traps",
+          "blocks": [
+            {
+              "type": "traps",
+              "items": [
+                "The Service has no endpoints → its selector labels don't match the Pod labels. Compare <code>k get pod --show-labels</code> with <code>k describe svc</code>.",
+                "Wrong <code>targetPort</code> → connection refused.",
+                "An egress deny policy also blocks DNS. Allow UDP/TCP 53 to kube-dns.",
+                "An Ingress with no <code>ingressClassName</code> and no default class → nothing happens."
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "storage",
+      "title": "Storage",
+      "blocks": [
+        {
+          "type": "lead",
+          "text": "Think of a car park. A <b>PV</b> (PersistentVolume) is a parking space. A <b>PVC</b> (PersistentVolumeClaim) is a ticket asking for a space of a certain size. A <b>StorageClass</b> is a robot that builds a new space when you ask (dynamic provisioning)."
+        },
+        {
+          "type": "code",
+          "lang": "text",
+          "lines": [
+            "Pod --uses--> PVC --binds--> PV <--made by-- StorageClass (dynamic)"
+          ]
+        }
+      ],
+      "topics": [
+        {
+          "id": "st-modes",
+          "title": "Access modes",
+          "blocks": [
+            {
+              "type": "table",
+              "head": ["Mode", "Short", "Meaning"],
+              "rows": [
+                ["ReadWriteOnce", "RWO", "read-write by one <b>node</b>"],
+                ["ReadOnlyMany", "ROX", "read-only by many nodes"],
+                ["ReadWriteMany", "RWX", "read-write by many nodes (NFS, CephFS)"],
+                ["ReadWriteOncePod", "RWOP", "read-write by one <b>Pod</b> only"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "st-reclaim",
+          "title": "Reclaim policy",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "What happens to the PV after its PVC is deleted:"
+            },
+            {
+              "type": "list",
+              "items": [
+                "<b>Retain</b>: keep the data. The admin cleans up by hand. The PV becomes <code>Released</code>.",
+                "<b>Delete</b>: delete the volume. The default for dynamic PVs.",
+                "Recycle: deprecated, don't use."
+              ]
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k patch pv pv-db -p '{\"spec\":{\"persistentVolumeReclaimPolicy\":\"Retain\"}}'",
+                "k get pv pv-db -o jsonpath='{.spec.persistentVolumeReclaimPolicy}'",
+                "# reuse a Released PV: remove its old claim link",
+                "k patch pv pv-db -p '{\"spec\":{\"claimRef\":null}}'      # becomes Available again"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "st-static",
+          "title": "Static: PV and PVC by hand",
+          "blocks": [
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "apiVersion: v1",
+                "kind: PersistentVolume",
+                "metadata:",
+                "  name: pv-db",
+                "spec:",
+                "  capacity:",
+                "    storage: 1Gi",
+                "  accessModes: [\"ReadWriteOnce\"]",
+                "  persistentVolumeReclaimPolicy: Retain",
+                "  storageClassName: manual        # the PVC must use the same class to bind",
+                "  hostPath:",
+                "    path: /data/db",
+                "---",
+                "apiVersion: v1",
+                "kind: PersistentVolumeClaim",
+                "metadata:",
+                "  name: pvc-db",
+                "  namespace: shop",
+                "spec:",
+                "  accessModes: [\"ReadWriteOnce\"]",
+                "  storageClassName: manual",
+                "  resources:",
+                "    requests:",
+                "      storage: 1Gi"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "Use it in a Pod:"
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "  volumes:",
+                "  - name: data",
+                "    persistentVolumeClaim:",
+                "      claimName: pvc-db",
+                "  containers:",
+                "  - name: app",
+                "    volumeMounts:",
+                "    - name: data",
+                "      mountPath: /var/lib/postgresql/data"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "st-sc",
+          "title": "Dynamic: StorageClass",
+          "blocks": [
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "apiVersion: storage.k8s.io/v1",
+                "kind: StorageClass",
+                "metadata:",
+                "  name: fast",
+                "  annotations:",
+                "    storageclass.kubernetes.io/is-default-class: \"true\"",
+                "provisioner: rancher.io/local-path          # depends on your cluster",
+                "reclaimPolicy: Delete",
+                "volumeBindingMode: WaitForFirstConsumer     # wait until a Pod uses the PVC",
+                "allowVolumeExpansion: true"
+              ]
+            },
+            {
+              "type": "text",
+              "text": "<code>WaitForFirstConsumer</code> means the PVC stays <b>Pending</b> until a Pod uses it. That is normal, not an error."
+            }
+          ]
+        },
+        {
+          "id": "st-expand",
+          "title": "Make a PVC bigger",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Only works if the StorageClass has <code>allowVolumeExpansion: true</code>. You can't make it smaller."
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k -n shop patch pvc pvc-db -p '{\"spec\":{\"resources\":{\"requests\":{\"storage\":\"2Gi\"}}}}'",
+                "k -n shop get pvc pvc-db -w          # CAPACITY changes to 2Gi"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "st-other",
+          "title": "Other volume types",
+          "blocks": [
+            {
+              "type": "list",
+              "items": [
+                "<b>emptyDir</b>: a temporary folder, deleted with the Pod. Good for sharing files between two containers in one Pod.",
+                "<b>hostPath</b>: a folder on the node. Used by DaemonSets. Data stays on that one node.",
+                "<b>configMap / secret</b>: files from config (see <a href=\"#sec-config\">ConfigMaps and Secrets</a>)."
+              ]
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "apiVersion: v1",
+                "kind: Pod",
+                "metadata:",
+                "  name: web-cache",
+                "  namespace: shop",
+                "spec:",
+                "  containers:",
+                "  - name: web",
+                "    image: nginx",
+                "    volumeMounts:",
+                "    - name: cache",
+                "      mountPath: /cache",
+                "    - name: node-logs",
+                "      mountPath: /host-logs",
+                "      readOnly: true",
+                "    - name: cache",
+                "      mountPath: /etc/nginx/conf.d/extra.conf",
+                "      subPath: extra.conf          # mount ONE file from the volume, not the whole folder",
+                "  volumes:",
+                "  - name: cache",
+                "    emptyDir:",
+                "      sizeLimit: 500Mi             # medium: Memory = RAM disk (tmpfs)",
+                "  - name: node-logs",
+                "    hostPath:",
+                "      path: /var/log",
+                "      type: Directory              # DirectoryOrCreate | File | FileOrCreate"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "st-check",
+          "title": "Check it",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "k get pv",
+                "k -n shop get pvc                 # STATUS Bound",
+                "k get sc",
+                "k -n shop describe pvc pvc-db     # Events say why it is Pending"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "st-traps",
+          "title": "Traps",
+          "blocks": [
+            {
+              "type": "traps",
+              "items": [
+                "A PVC binds only if <b>all</b> of these match a PV: storageClassName, access mode, and size (PV size ≥ request). If one differs, it stays Pending. You can't shrink a PVC, only grow it (if <code>allowVolumeExpansion: true</code>)."
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "helm",
+      "title": "Helm, Kustomize, CRDs",
+      "blocks": [],
+      "topics": [
+        {
+          "id": "helm-helm",
+          "title": "Helm (package manager)",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Helm is like an app store for Kubernetes. A <b>chart</b> is the package, a <b>release</b> is one installed copy, and <b>values</b> are your settings."
+            },
+            {
+              "type": "code",
+              "lines": [
+                "helm repo add bitnami https://charts.bitnami.com/bitnami",
+                "helm repo update",
+                "helm search repo postgres",
+                "helm show values bitnami/postgresql | less",
+                "",
+                "helm install shop-db bitnami/postgresql -n shop --create-namespace --set auth.postgresPassword=S3cret",
+                "helm install shop-db bitnami/postgresql -n shop -f my-values.yaml",
+                "helm list -n shop                       # -A for all namespaces",
+                "helm upgrade shop-db bitnami/postgresql -n shop --set primary.persistence.size=2Gi",
+                "helm history shop-db -n shop",
+                "helm rollback shop-db 1 -n shop",
+                "helm uninstall shop-db -n shop",
+                "helm template shop-db bitnami/postgresql   # see the YAML without installing"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "helm-kustomize",
+          "title": "Kustomize (built into kubectl)",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Kustomize changes YAML without templates: a <b>base</b> plus small <b>overlays</b> (dev, prod)."
+            },
+            {
+              "type": "code",
+              "lang": "text",
+              "lines": [
+                "shop/",
+                "  base/       kustomization.yaml, deployment.yaml, service.yaml",
+                "  overlays/",
+                "    prod/     kustomization.yaml   (replicas: 5, namePrefix: prod-)"
+              ]
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "# overlays/prod/kustomization.yaml",
+                "resources:",
+                "- ../../base",
+                "namespace: shop",
+                "namePrefix: prod-",
+                "labels:",
+                "- pairs:",
+                "    env: prod",
+                "replicas:",
+                "- name: frontend",
+                "  count: 5",
+                "images:",
+                "- name: nginx",
+                "  newTag: \"1.28\""
+              ]
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k kustomize overlays/prod        # preview",
+                "k apply -k overlays/prod         # apply"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "helm-crd",
+          "title": "CRDs and operators",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "A <b>CRD</b> (CustomResourceDefinition) teaches Kubernetes a new object type, for example <code>Database</code>. An <b>operator</b> is a controller that watches those objects and does the work."
+            },
+            {
+              "type": "code",
+              "lang": "yaml",
+              "lines": [
+                "apiVersion: apiextensions.k8s.io/v1",
+                "kind: CustomResourceDefinition",
+                "metadata:",
+                "  name: backups.shop.example.com       # must be <plural>.<group>",
+                "spec:",
+                "  group: shop.example.com",
+                "  scope: Namespaced                    # or Cluster",
+                "  names:",
+                "    plural: backups",
+                "    singular: backup",
+                "    kind: Backup",
+                "    shortNames: [\"bk\"]",
+                "  versions:",
+                "  - name: v1",
+                "    served: true",
+                "    storage: true",
+                "    schema:",
+                "      openAPIV3Schema:",
+                "        type: object",
+                "        properties:",
+                "          spec:",
+                "            type: object",
+                "            properties:",
+                "              schedule: {type: string}",
+                "              retainDays: {type: integer}",
+                "---",
+                "apiVersion: shop.example.com/v1        # now you can create the new kind",
+                "kind: Backup",
+                "metadata:",
+                "  name: nightly",
+                "  namespace: shop",
+                "spec:",
+                "  schedule: \"0 2 * * *\"",
+                "  retainDays: 7"
+              ]
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k get crd",
+                "k get backups -n shop      # or: k get bk -n shop",
+                "k api-resources | grep -i gateway",
+                "k explain httproute.spec --recursive | less",
+                "k get <crd-plural> -A"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "troubleshooting",
+      "title": "Cluster troubleshooting",
+      "blocks": [
+        {
+          "type": "lead",
+          "text": "Always work <b>from the outside in</b>: what kubectl says → what the events say → what the logs say → log in to the node."
+        }
+      ],
+      "topics": [
+        {
+          "id": "ts-status",
+          "title": "Pod status: what it means and what to check",
+          "blocks": [
+            {
+              "type": "table",
+              "head": ["Status", "Usual cause", "First command"],
+              "rows": [
+                ["Pending", "No node fits (resources, taint, affinity), PVC not bound, scheduler down", "<code>k describe pod</code> → Events"],
+                ["ContainerCreating (stuck)", "CNI broken, volume can't mount, Secret or ConfigMap missing", "<code>k describe pod</code>"],
+                ["ImagePullBackOff / ErrImagePull", "Wrong image name or tag, private registry", "<code>k describe pod</code>"],
+                ["CrashLoopBackOff", "App starts then dies: bad command, missing env, bad config", "<code>k logs &lt;pod&gt; --previous</code>"],
+                ["OOMKilled", "Memory over the limit", "<code>k describe pod</code> → Last State"],
+                ["Running but not Ready", "readinessProbe fails", "<code>k describe pod</code> → probe events"],
+                ["Running, Service doesn't work", "Labels or targetPort wrong", "<code>k get endpointslices</code>, <code>k describe svc</code>"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "ts-node",
+          "title": "Checklist 1: a node is NotReady",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "k get nodes",
+                "k describe node node01 | grep -A10 Conditions       # MemoryPressure, DiskPressure, Ready",
+                "ssh node01",
+                "sudo systemctl status kubelet                      # running? enabled?",
+                "sudo journalctl -u kubelet -n 50 --no-pager        # read from the bottom",
+                "sudo systemctl status containerd"
+              ]
+            },
+            {
+              "type": "table",
+              "head": ["What you see", "Fix"],
+              "rows": [
+                ["kubelet <code>inactive (dead)</code>", "<code>sudo systemctl enable --now kubelet</code>"],
+                ["\"failed to load kubelet config file\" or a wrong path", "Fix <code>/var/lib/kubelet/config.yaml</code> or the drop-in <code>/usr/lib/systemd/system/kubelet.service.d/10-kubeadm.conf</code>, then <code>daemon-reload</code> + <code>restart kubelet</code>"],
+                ["\"unable to load client CA file\"", "Wrong cert path in the config. Check <code>/etc/kubernetes/pki/ca.crt</code>"],
+                ["\"container runtime is down\"", "<code>sudo systemctl restart containerd</code>"],
+                ["\"network plugin not ready: cni config uninitialized\"", "Install or fix the CNI (<code>/etc/cni/net.d/</code> is empty)"],
+                ["Wrong apiserver address or port in <code>kubelet.conf</code>", "Fix <code>server:</code> in <code>/etc/kubernetes/kubelet.conf</code> (6443)"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "ts-cp",
+          "title": "Checklist 2: the control plane is broken (kubectl fails)",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "# kubectl says \"connection refused\" or hangs",
+                "sudo crictl ps -a | grep -E 'kube-apiserver|etcd|scheduler|controller'",
+                "sudo crictl logs <container-id>",
+                "sudo ls /var/log/pods/                              # logs even if the container is gone",
+                "sudo vi /etc/kubernetes/manifests/kube-apiserver.yaml   # look for typos, bad paths, wrong ports"
+              ]
+            },
+            {
+              "type": "table",
+              "head": ["Symptom", "Broken part"],
+              "rows": [
+                ["kubectl: connection refused on 6443", "kube-apiserver (or etcd behind it)"],
+                ["New Pods stay Pending with <b>no events at all</b>", "kube-scheduler"],
+                ["Deployment made, but no ReplicaSet or Pods; scaling does nothing", "kube-controller-manager"],
+                ["Service names don't resolve", "CoreDNS Pods"],
+                ["Service ClusterIP doesn't route", "kube-proxy DaemonSet"]
+              ]
+            },
+            {
+              "type": "text",
+              "text": "When kubectl works, the fast view is:"
+            },
+            {
+              "type": "code",
+              "lines": [
+                "k -n kube-system get pods",
+                "k -n kube-system logs kube-scheduler-controlplane",
+                "k -n kube-system describe pod kube-controller-manager-controlplane"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "ts-app",
+          "title": "Checklist 3: the demo app doesn't answer",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Follow the request, as in <a href=\"#bp-traffic\">path 2</a>."
+            },
+            {
+              "type": "code",
+              "lines": [
+                "# 1. Ingress -> Service",
+                "k -n shop describe ingress shop-ing           # backend service and port right?",
+                "# 2. Service -> Pods",
+                "k -n shop get svc,endpointslices",
+                "k -n shop get pods --show-labels              # labels match the Service selector?",
+                "# 3. Pod itself",
+                "k -n shop logs deploy/backend",
+                "k -n shop exec -it deploy/frontend -- curl -s backend:8080",
+                "# 4. DNS",
+                "k -n shop run t --image=busybox:1.36 --rm -it --restart=Never -- nslookup backend",
+                "# 5. NetworkPolicy blocking?",
+                "k -n shop get networkpolicy"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "ts-views",
+          "title": "Useful views",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "k get events -A --sort-by=.metadata.creationTimestamp | tail -20",
+                "k get pods -A --field-selector=status.phase!=Running",
+                "k top pods -A --sort-by=memory",
+                "k logs <pod> -c <container> --previous"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "ts-traps",
+          "title": "Traps",
+          "blocks": [
+            {
+              "type": "traps",
+              "items": [
+                "<code>kubectl edit</code> on a static Pod does not stick. Edit the file in <code>/etc/kubernetes/manifests/</code>.",
+                "After editing a manifest, wait. The kubelet needs 30-60 seconds. Use <code>watch crictl ps</code>.",
+                "<code>docker</code> is not on the nodes. Use <code>crictl</code>."
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "cheat",
+      "title": "Master cheat sheet",
+      "blocks": [],
+      "topics": [
+        {
+          "id": "cs-setup",
+          "title": "Setup (first thing in every terminal)",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "alias k=kubectl",
+                "export do=\"--dry-run=client -o yaml\"     # k run web --image=nginx $do > web.yaml",
+                "export now=\"--force --grace-period=0\"    # k delete pod web $now",
+                "echo 'set expandtab tabstop=2 shiftwidth=2' >> ~/.vimrc",
+                "source <(kubectl completion bash); complete -o default -F __start_kubectl k"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "cs-create",
+          "title": "Create fast (imperative)",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "k run web --image=nginx --port=80 --labels=app=web",
+                "k run tmp --image=busybox:1.36 --rm -it --restart=Never -- sh",
+                "k create deploy web --image=nginx --replicas=3",
+                "k expose deploy web --port=80 --target-port=80 [--type=NodePort]",
+                "k create cm cfg --from-literal=K=V --from-file=app.conf",
+                "k create secret generic s --from-literal=pw=x",
+                "k create sa app-sa",
+                "k create role r --verb=get,list --resource=pods",
+                "k create rolebinding rb --role=r --serviceaccount=ns:app-sa",
+                "k create clusterrole cr --verb=get --resource=nodes",
+                "k create clusterrolebinding crb --clusterrole=cr --user=u",
+                "k create job j --image=busybox -- echo hi",
+                "k create cronjob cj --image=busybox --schedule=\"*/5 * * * *\" -- echo hi",
+                "k create ingress ing --class=nginx --rule=\"host/path*=svc:80\"",
+                "k create quota q --hard=pods=10",
+                "k create ns dev",
+                "k run x --image=nginx $do > x.yaml       # YAML to edit"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "cs-change",
+          "title": "Change things",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "k scale deploy web --replicas=5",
+                "k set image deploy/web nginx=nginx:1.28",
+                "k set resources deploy web --limits=cpu=200m,memory=256Mi",
+                "k set env deploy/web KEY=value",
+                "k label pod web tier=front ; k label pod web tier-        # add / remove",
+                "k annotate pod web note=hi",
+                "k rollout status|history|undo|restart deploy/web",
+                "k edit deploy web",
+                "k replace --force -f pod.yaml              # recreate a Pod with changed fields",
+                "k autoscale deploy web --min=2 --max=5 --cpu-percent=70"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "cs-nodes",
+          "title": "Nodes",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "k cordon|uncordon node01",
+                "k drain node01 --ignore-daemonsets --delete-emptydir-data",
+                "k taint node node01 key=val:NoSchedule[-]",
+                "k label node node01 disk=ssd",
+                "kubeadm token create --print-join-command",
+                "sudo kubeadm reset -f",
+                "sudo kubeadm certs check-expiration"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "cs-look",
+          "title": "Look and find",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "k get po -A -o wide --show-labels",
+                "k get po -l app=web",
+                "k get po --sort-by=.metadata.creationTimestamp",
+                "k get po -o jsonpath='{.items[*].metadata.name}'",
+                "k get nodes -o jsonpath='{.items[*].status.addresses[?(@.type==\"InternalIP\")].address}'",
+                "k get po -o custom-columns=NAME:.metadata.name,NODE:.spec.nodeName",
+                "k describe <kind> <name>",
+                "k logs <pod> [-c c] [--previous] [-f]",
+                "k exec -it <pod> -- sh",
+                "k auth can-i <verb> <resource> --as=<user> -n <ns>",
+                "k api-resources | grep -i <word>",
+                "k explain pod.spec.containers --recursive | grep -i <field>"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "cs-node",
+          "title": "Node level",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "systemctl status|restart kubelet ; journalctl -u kubelet -n 50",
+                "systemctl daemon-reload",
+                "crictl ps -a ; crictl logs <id> ; crictl pods ; crictl images",
+                "ls /etc/kubernetes/manifests/ ; cat /var/lib/kubelet/config.yaml"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "cs-etcd",
+          "title": "etcd backup and restore one-liners",
+          "blocks": [
+            {
+              "type": "code",
+              "lines": [
+                "ETCDCTL_API=3 etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key snapshot save /opt/bk.db",
+                "etcdutl snapshot restore /opt/bk.db --data-dir /var/lib/etcd-new    # then edit etcd.yaml hostPath"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "cs-ports",
+          "title": "Ports to remember",
+          "blocks": [
+            {
+              "type": "table",
+              "head": ["Port", "Component"],
+              "rows": [
+                ["6443", "kube-apiserver"],
+                ["2379 / 2380", "etcd client / peer"],
+                ["10250", "kubelet"],
+                ["10257", "controller-manager"],
+                ["10259", "scheduler"],
+                ["30000-32767", "NodePort range"],
+                ["53", "CoreDNS"]
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

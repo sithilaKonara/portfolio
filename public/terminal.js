@@ -1,211 +1,115 @@
-(function() {
-  // Wait for the DOM to be ready
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init);
-  } else {
-    init();
-  }
+(function () {
+  const input = document.getElementById('terminalInput');
+  const output = document.getElementById('output');
+  const terminalBody = document.getElementById('terminalBody');
+  if (!input || !output || !terminalBody) return;
 
-  function init() {
-    const input = document.getElementById('terminalInput');
-    const output = document.getElementById('output');
-    const terminalBody = document.getElementById('terminalBody');
+  // Built from src/data by InteractiveTerminal.astro
+  const { commands, aliases, targets } = JSON.parse(document.getElementById('terminalData').textContent);
 
-    if (!input || !output) return;
+  const history = [];
+  let historyIndex = 0;
 
-    let commandHistory = [];
-    let historyIndex = -1;
+  const builtins = {
+    help: ['Show this list', () => [
+      'Available commands:', '',
+      ...Object.entries({ ...commands, ...builtins }).map(([name, [description]]) => `  ${name.padEnd(17)}${description}`),
+    ].join('\n')],
+    open: ['Open a page, e.g. open notes', (target) => {
+      if (!Object.hasOwn(targets, target)) return `Usage: open <${Object.keys(targets).join('|')}>`;
+      const url = targets[target];
+      if (url.startsWith('/')) location.href = url;
+      else window.open(url, '_blank', 'noopener');
+      return `Opening ${url}`;
+    }],
+    history: ['Commands you have typed', () => history.map((c, i) => `${String(i + 1).padStart(3)}  ${c}`).join('\n')],
+    clear: ['Clear the terminal (Ctrl+L)', () => { output.replaceChildren(); }],
+  };
 
-    // Command definitions
-    const commands = {
-      help: `
-  Available commands:
-    whoami      - About me
-    experience  - Work experience summary
-    skills      - Core competencies
-    certs       - Certifications
-    education   - Education background
-    contact     - Get in touch
-    clear       - Clear terminal
-    status      - Current availability
-    blog        - Latest writings
-  `,
-
-      whoami: `
-  👤 Sithila Konara
-  Cloud, DevOps, Platform & SRE Engineer
-  📍 Turku, Finland
-  ⚡ 12 years in the industry
-  🏗️ Building resilient, self-healing distributed systems with observerbility
-  `,
-
-      experience: `
-  💼 Experience Summary:
-
-  🔹 HCLTECH (2024 - Present)
-     Site Reliability Engineer
-
-  🔹 PEARSON (2022 - 2023)
-     Associate Technical Specialist
-
-  🔹 PEARSON (2018 - 2022)
-     Senior System Engineer
-
-  🔹 INVOLVE 360 (2016 - 2018)
-     Infrastructure Management Engineer
-
-  🔹 Systems Engineer (2015 - 2016)
-     Systems Engineer
-
-  🔹 System Support Technician (2013 - 2015)
-     System Support Technician
-  `,
-
-      skills: `
-  🛠️ Core Competencies:
-
-  ☁️  Cloud Platforms: AWS, GCP
-  📦  Container Orchestration: Kubernetes, Docker
-  🏗️  Infrastructure as Code: Terraform, Ansible
-  🔧  Automation: Python, Bash, GitHub Actions
-  🔐  Security: IAM, Vault, Least-Privilege Access
-  📊  Observability: Monitoring, Dashboards, SLO Tracking
-  💰  FinOps: Cost Optimization, Resource Visibility
-  `,
-
-      certs: `
-  📜 Certifications:
-
-  ✅ AWS Certified Solution Architect - Associate
-  ✅ HashiCorp Certified: Terraform Associate (002)
-  ✅ Red Hat Certified Engineer (RHCE)
-  `,
-
-      education: `
-  🎓 Education:
-
-  📚 Master of Information Security (MIS)
-     University of Colombo School of Computing (2020)
-
-  🎓 BSc Special (Hons) in Information Technology
-     Sri Lanka Institute of Information Technology (2014)
-  `,
-
-      contact: `
-  📬 Connect with me:
-
-  📧 Email: kmsithila@gmail.com
-  📱 Phone: +358 417 241 555
-  📍 Location: Turku, Finland
-
-  🔗 LinkedIn: https://www.linkedin.com/in/sithila-konara/
-  💻 GitHub: https://github.com/sithilaKonara
-  `,
-
-      status: `
-  🟢 STATUS: OPEN TO OPPORTUNITIES
-
-  Currently seeking:
-
-    • Cloud Positions
-    • DevOps Positions
-    • Platform Engineering Roles
-    • SRE Roles
-
-  Ready to build resilient systems at scale!
-  `,
-
-      blog: `
-  📝 Latest Writings:
-
-    Ⓜ  Medium: https://medium.com/@sithila_92123
-
-  → Read all: /articles
-  `
-    };
-
-    function executeCommand(command) {
-      if (!output) return;
-
-      // Remove the typewriter cursor line (last line)
-      const lastLine = output.lastElementChild;
-      if (lastLine && lastLine.querySelector('.typewriter')) {
-        lastLine.remove();
+  // Plain text in, text nodes and links out: typed input is never parsed as HTML
+  const linkify = (text) =>
+    text.split(/(https?:\/\/\S+|[\w.]+@[\w.]+\w|(?<=\s)\/[a-z][\w/-]*)/).map((part, i) => {
+      if (i % 2 === 0) return part;
+      const a = document.createElement('a');
+      a.textContent = part;
+      a.href = part.includes('://') || part.startsWith('/') ? part : `mailto:${part}`;
+      if (part.startsWith('http')) {
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
       }
-
-      // Add the command line
-      const cmdLine = document.createElement('div');
-      cmdLine.className = 'line';
-      cmdLine.innerHTML = `<span class="prompt">❯</span> <span class="text-white">${command}</span>`;
-      output.appendChild(cmdLine);
-
-      // Add the response
-      const respLine = document.createElement('div');
-      respLine.className = 'line';
-
-      if (command === 'clear') {
-        output.innerHTML = '';
-        // Add a fresh prompt
-        const promptLine = document.createElement('div');
-        promptLine.className = 'line';
-        promptLine.innerHTML = `<span class="prompt">❯</span> <span class="text-primary-container typewriter">Ready for input_</span>`;
-        output.appendChild(promptLine);
-        if (terminalBody) terminalBody.scrollTop = terminalBody.scrollHeight;
-        return;
-      }
-
-      const response = commands[command] || `Command not found: "${command}". Type 'help' for available commands.`;
-      respLine.innerHTML = `<span class="text-secondary-container" style="white-space: pre-wrap;">${response}</span>`;
-      output.appendChild(respLine);
-
-      // Add the prompt for next command
-      const newPrompt = document.createElement('div');
-      newPrompt.className = 'line';
-      newPrompt.innerHTML = `<span class="prompt">❯</span> <span class="text-primary-container typewriter">Ready for input_</span>`;
-      output.appendChild(newPrompt);
-
-      // Scroll to bottom
-      if (terminalBody) terminalBody.scrollTop = terminalBody.scrollHeight;
-    }
-
-    // Focus input on click anywhere in terminal
-    const terminalContainer = document.getElementById('terminalContainer');
-    if (terminalContainer) {
-      terminalContainer.addEventListener('click', function() {
-        input.focus();
-      });
-    }
-
-    input.addEventListener('keydown', function(e) {
-      if (e.key === 'Enter') {
-        const command = input.value.trim().toLowerCase();
-        if (command) {
-          commandHistory.push(command);
-          historyIndex = commandHistory.length;
-          executeCommand(command);
-        }
-        input.value = '';
-        // Auto-scroll
-        terminalBody.scrollTop = terminalBody.scrollHeight;
-      }
-
-      // Command history (up/down arrows)
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        if (historyIndex > 0) {
-          historyIndex--;
-          input.value = commandHistory[historyIndex];
-        }
-      } else if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        if (historyIndex < commandHistory.length - 1) {
-          historyIndex++;
-          input.value = commandHistory[historyIndex];
-        } else {
-          historyIndex = commandHistory.length;
-          input.value = '';
-        }
-      }
+      return a;
     });
-  }
+
+  const print = (className, nodes, prompt) => {
+    const line = document.createElement('div');
+    line.className = 'line';
+    if (prompt) {
+      const mark = document.createElement('span');
+      mark.className = 'prompt';
+      mark.textContent = '❯';
+      line.append(mark);
+    }
+    const text = document.createElement('span');
+    text.className = `response ${className}`;
+    text.append(...nodes);
+    line.append(text);
+    output.append(line);
+    return line;
+  };
+
+  const run = (typed) => {
+    const command = Object.hasOwn(aliases, typed) ? aliases[typed] : typed;
+    const [name, ...args] = command.split(' ');
+    const start = print('text-white', [typed], true);
+
+    let response;
+    if (Object.hasOwn(commands, command)) response = commands[command][1].join('\n');
+    else if (Object.hasOwn(builtins, name)) response = builtins[name][1](args.join(' '));
+    else response = `Command not found: "${typed}". Type 'help' for available commands.`;
+
+    if (response) print('text-secondary-container', linkify(`${response}\n`));
+    // Long output starts at its first line; short output still ends at the prompt
+    terminalBody.scrollTop += start.getBoundingClientRect().top - terminalBody.getBoundingClientRect().top - 12;
+  };
+
+  const complete = () => {
+    const typed = input.value.toLowerCase();
+    const names = [...Object.keys(commands), ...Object.keys(builtins), ...Object.keys(targets).map((t) => `open ${t}`)];
+    const matches = names.filter((n) => n.startsWith(typed));
+    if (!matches.length) return;
+    let prefix = matches[0];
+    while (!matches.every((m) => m.startsWith(prefix))) prefix = prefix.slice(0, -1);
+    if (prefix !== typed) input.value = prefix;
+    else if (matches.length > 1) {
+      print('text-secondary-container', [matches.join('   ')]);
+      terminalBody.scrollTop = terminalBody.scrollHeight;
+    }
+  };
+
+  document.getElementById('terminalContainer').addEventListener('click', () => {
+    // Keep a text selection so output can be copied
+    if (!getSelection().toString()) input.focus();
+  });
+
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      const command = input.value.trim().toLowerCase().replace(/\s+/g, ' ');
+      input.value = '';
+      if (!command) return;
+      history.push(command);
+      historyIndex = history.length;
+      run(command);
+    } else if (e.key === 'Tab' && !e.shiftKey && input.value) {
+      // An empty prompt lets Tab move focus as usual
+      e.preventDefault();
+      complete();
+    } else if (e.key === 'l' && e.ctrlKey) {
+      e.preventDefault();
+      output.replaceChildren();
+    } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      historyIndex = Math.min(history.length, Math.max(0, historyIndex + (e.key === 'ArrowUp' ? -1 : 1)));
+      input.value = history[historyIndex] ?? '';
+    }
+  });
 })();

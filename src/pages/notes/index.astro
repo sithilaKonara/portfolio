@@ -1,0 +1,43 @@
+---
+import Layout from "../../layouts/Layout.astro";
+import Navigation from "../../components/Navigation.astro";
+import Footer from "../../components/Footer.astro";
+import GlassPanel from "../../components/GlassPanel.astro";
+import { notes, getSvg } from "../../data/notes";
+---
+
+<Layout title="Sithila Konara | My Notes">
+  <Navigation currentPage="/notes" />
+
+  <div class="relative z-10 min-h-screen pt-32 pb-24 px-4 md:px-margin_desktop max-w-[1200px] mx-auto">
+    <header class="space-y-8 mb-16">
+      <h1 class="font-display text-display text-primary uppercase tracking-tighter">My Notes</h1>
+      <p class="font-body-lg text-body-lg text-on-surface-variant max-w-2xl border-l-4 border-primary-container pl-6">
+        Technical notes I keep to refresh my memory.
+      </p>
+    </header>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-8">
+      {notes.map(({ slug, note }) => (
+        <a href={`/notes/${slug}`} class="group block" style={`--accent: ${note.accent}`}>
+          <GlassPanel class="border border-outline-variant/50 p-8 h-full flex gap-6 items-start transition-colors group-hover:border-[var(--accent)]">
+            <span
+              class="shrink-0 w-14 h-14 p-2 rounded-lg bg-[var(--accent)] text-white [&>svg]:w-full [&>svg]:h-full [&>svg]:fill-current"
+              aria-hidden="true"
+              set:html={getSvg(note.logo)}
+            />
+            <div>
+              <h2 class="font-headline-md text-headline-md text-primary mb-2">{note.title}</h2>
+              <p class="text-on-surface-variant mb-4">{note.description}</p>
+              <span class="font-code-xs text-code-xs text-secondary-fixed-dim uppercase">
+                {note.sections.length} sections
+              </span>
+            </div>
+          </GlassPanel>
+        </a>
+      ))}
+    </div>
+  </div>
+
+  <Footer />
+</Layout>

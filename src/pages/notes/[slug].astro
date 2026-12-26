@@ -1,0 +1,407 @@
+---
+import Layout from "../../layouts/Layout.astro";
+import Navigation from "../../components/Navigation.astro";
+import Footer from "../../components/Footer.astro";
+import NoteBlock from "../../components/NoteBlock.astro";
+import { notes, getSvg, type Note } from "../../data/notes";
+
+export function getStaticPaths() {
+  return notes.map(({ slug, note }) => ({ params: { slug }, props: { note } }));
+}
+
+const { note } = Astro.props as { note: Note };
+const { sections } = note;
+---
+
+<Layout title={`Sithila Konara | ${note.title} Notes`} description={note.description}>
+  <Navigation currentPage="/notes" />
+
+  <div class="nt" style={`--accent: ${note.accent}`}>
+    <header class="nt-top">
+      <button class="nt-menu" id="ntMenu" aria-label="Toggle the list of sections" aria-expanded="false" aria-controls="ntSide">
+        <span class="material-symbols-outlined" aria-hidden="true">toc</span>
+      </button>
+      <span class="nt-logo" aria-hidden="true" set:html={getSvg(note.logo)} />
+      <h1>{note.title} <span>notes</span></h1>
+      <div class="nt-search" role="search">
+        <input
+          id="ntSearch" type="search" placeholder="Search these notes…" autocomplete="off"
+          role="combobox" aria-label="Search these notes" aria-controls="ntResults" aria-expanded="false" aria-autocomplete="list"
+        />
+        <kbd>/</kbd>
+        <div id="ntResults" class="nt-results" role="listbox" aria-label="Search results"></div>
+      </div>
+    </header>
+
+    <div class="nt-wrap">
+      <nav class="nt-side" id="ntSide" aria-label="Sections">
+        <div class="nt-bar">
+          <button id="ntOpenAll">Open all</button>
+          <button id="ntCloseAll">Close all</button>
+        </div>
+        <ol>
+          {sections.map((s, i) => (
+            <li class="nt-group">
+              <div>
+                <a href={`#${s.id}`}><span>{i + 1}</span>{s.title}</a>
+                {s.topics.length > 0 && (
+                  <button aria-label={`Show topics of ${s.title}`} aria-expanded="false">▶</button>
+                )}
+              </div>
+              {s.topics.length > 0 && (
+                <ol>{s.topics.map((t) => <li><a href={`#${t.id}`}>{t.title}</a></li>)}</ol>
+              )}
+            </li>
+          ))}
+        </ol>
+      </nav>
+      <div class="nt-scrim" id="ntScrim"></div>
+
+      <article class="nt-main" id="ntMain">
+        {sections.map((s, i) => (
+          <section>
+            <div class="nt-entry" id={s.id} data-title={s.title} data-section={s.title}>
+              <h2><span>{i + 1}</span>{s.heading ?? s.title}</h2>
+              {s.blocks.map((block) => <NoteBlock block={block} />)}
+            </div>
+            {s.topics.map((t) => (
+              <div class="nt-entry" id={t.id} data-title={t.title} data-section={s.title}>
+                <h3>{t.title}</h3>
+                {t.blocks.map((block) => <NoteBlock block={block} />)}
+              </div>
+            ))}
+            <div class="nt-pager">
+              {i > 0 ? <a href={`#${sections[i - 1].id}`}>← {sections[i - 1].title}</a> : <span />}
+              {i < sections.length - 1 && <a href={`#${sections[i + 1].id}`}>{sections[i + 1].title} →</a>}
+            </div>
+          </section>
+        ))}
+      </article>
+    </div>
+    <button class="nt-totop" id="ntTop" aria-label="Back to top">↑</button>
+  </div>
+
+  <Footer />
+</Layout>
+
+<script>
+  const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+  const main = $("ntMain"), side = $("ntSide"), scrim = $("ntScrim"), menu = $("ntMenu");
+  const input = $<HTMLInputElement>("ntSearch"), results = $("ntResults");
+  const entries = [...main.querySelectorAll<HTMLElement>(".nt-entry")];
+  const groups = [...side.querySelectorAll<HTMLElement>(".nt-group")];
+
+  /* sidebar */
+  let allOpen = false;
+  const setOpen = (group: HTMLElement, on: boolean) => {
+    group.classList.toggle("open", on);
+    group.querySelector("button")?.setAttribute("aria-expanded", String(on));
+  };
+  const setMenu = (on: boolean) => {
+    side.classList.toggle("open", on);
+    scrim.classList.toggle("open", on);
+    menu.setAttribute("aria-expanded", String(on));
+  };
+  const setAll = (on: boolean) => {
+    allOpen = on;
+    groups.forEach((g) => setOpen(g, on));
+  };
+  $("ntOpenAll").onclick = () => setAll(true);
+  $("ntCloseAll").onclick = () => setAll(false);
+  menu.onclick = () => setMenu(!side.classList.contains("open"));
+  scrim.onclick = () => setMenu(false);
+  side.addEventListener("click", (e) => {
+    const target = e.target as HTMLElement;
+    const group = target.closest<HTMLElement>(".nt-group");
+    if (group && target.closest("button")) setOpen(group, !group.classList.contains("open"));
+    else if (target.closest("a")) setMenu(false);
+  });
+
+  /* highlight the current topic in the sidebar */
+  let current = "";
+  const spy = () => {
+    const line = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) + 10;
+    const entry = entries.filter((e) => e.getBoundingClientRect().top <= line).pop() ?? entries[0];
+    if (!entry || entry.id === current) return;
+    current = entry.id;
+    side.querySelectorAll("a.on").forEach((a) => a.classList.remove("on"));
+    const link = side.querySelector<HTMLElement>(`a[href="#${CSS.escape(entry.id)}"]`)!;
+    const group = link.closest<HTMLElement>(".nt-group")!;
+    link.classList.add("on");
+    group.querySelector("a")!.classList.add("on");
+    if (!allOpen) groups.forEach((g) => setOpen(g, g === group));
+    const r = link.getBoundingClientRect(), box = side.getBoundingClientRect();
+    if (r.top < box.top + 40 || r.bottom > box.bottom - 20) side.scrollTop += r.top - box.top - box.height / 3;
+  };
+  let queued = false;
+  addEventListener("scroll", () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { spy(); queued = false; });
+  }, { passive: true });
+  spy();
+
+  /* search: one entry per topic, indexed before the copy buttons are added */
+  const index = entries.map((el) => {
+    const title = el.dataset.title!;
+    const text = [...el.children].slice(1).map((c) => c.textContent).join(" ").replace(/\s+/g, " ").trim();
+    return { el, title, section: el.dataset.section!, text, low: `${title} ${text}`.toLowerCase() };
+  });
+  let hits: typeof index = [];
+  let selected = 0;
+
+  const getTerms = () => input.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const marked = (text: string, terms: string[]) => {
+    const re = new RegExp(`(${terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi");
+    return text.split(re).map((part, i) => {
+      if (i % 2 === 0) return document.createTextNode(part);
+      const mark = document.createElement("mark");
+      mark.textContent = part;
+      return mark;
+    });
+  };
+  const element = (tag: string, ...children: (Node | string)[]) => {
+    const el = document.createElement(tag);
+    el.append(...children);
+    return el;
+  };
+  const closeResults = () => {
+    results.classList.remove("open");
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+  };
+  const select = (i: number) => {
+    selected = i;
+    [...results.children].forEach((r, n) => r.setAttribute("aria-selected", String(n === i)));
+    results.children[i].scrollIntoView({ block: "nearest" });
+    input.setAttribute("aria-activedescendant", results.children[i].id);
+  };
+  const search = () => {
+    const terms = getTerms();
+    hits = [];
+    if (!terms.length) return closeResults();
+    const score = (e: (typeof index)[number]) =>
+      terms.reduce((sum, t) =>
+        sum + (e.title.toLowerCase().includes(t) ? 10 : 0) + Math.min(5, e.low.split(t).length - 1), 0);
+    hits = index
+      .filter((e) => terms.every((t) => e.low.includes(t)))
+      .sort((a, b) => score(b) - score(a))
+      .slice(0, 30);
+    results.replaceChildren(...hits.map((h, i) => {
+      const start = Math.max(0, h.text.toLowerCase().indexOf(terms[0]) - 50);
+      const snippet = `${start ? "…" : ""}${h.text.slice(start, start + 150)}${start + 150 < h.text.length ? "…" : ""}`;
+      const a = element("a", element("span", h.section), element("b", ...marked(h.title, terms)),
+        element("small", ...marked(snippet, terms))) as HTMLAnchorElement;
+      a.href = `#${h.el.id}`;
+      a.id = `ntHit${i}`;
+      a.tabIndex = -1;
+      a.setAttribute("role", "option");
+      return a;
+    }));
+    results.classList.add("open");
+    input.setAttribute("aria-expanded", "true");
+    if (hits.length) select(0);
+    else results.append(element("p", `Nothing found for "${input.value}". Try one word.`));
+  };
+
+  const clearMarks = () => main.querySelectorAll("mark").forEach((m) => {
+    const parent = m.parentNode!;
+    m.replaceWith(...m.childNodes);
+    parent.normalize();
+  });
+  let markTimer = 0;
+  const go = (i: number) => {
+    const hit = hits[i];
+    if (!hit) return;
+    const terms = getTerms();
+    closeResults();
+    input.blur();
+    clearMarks();
+    const walker = document.createTreeWalker(hit.el, NodeFilter.SHOW_TEXT);
+    const texts: Text[] = [];
+    // SVG text cannot hold <mark>
+    while (walker.nextNode()) if (!walker.currentNode.parentElement!.closest("svg, button")) texts.push(walker.currentNode as Text);
+    texts.forEach((t) => {
+      const parts = marked(t.data, terms);
+      if (parts.length > 1) t.replaceWith(...parts);
+    });
+    clearTimeout(markTimer);
+    markTimer = window.setTimeout(clearMarks, 6000);
+    history.pushState(null, "", `#${hit.el.id}`);
+    hit.el.scrollIntoView();
+  };
+
+  input.addEventListener("input", search);
+  input.addEventListener("focus", search);
+  input.addEventListener("keydown", (e) => {
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && hits.length) {
+      e.preventDefault();
+      select((selected + (e.key === "ArrowDown" ? 1 : -1) + hits.length) % hits.length);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      go(selected);
+    } else if (e.key === "Escape") {
+      input.value = "";
+      closeResults();
+      input.blur();
+    }
+  });
+  results.addEventListener("click", (e) => {
+    const a = (e.target as HTMLElement).closest("a");
+    if (!a) return;
+    e.preventDefault();
+    go([...results.children].indexOf(a));
+  });
+  document.addEventListener("click", (e) => {
+    if (!(e.target as HTMLElement).closest(".nt-search")) closeResults();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "/" && !/input|textarea/i.test(document.activeElement?.tagName ?? "")) {
+      e.preventDefault();
+      input.focus();
+      input.select();
+    }
+  });
+
+  /* copy buttons */
+  main.querySelectorAll<HTMLElement>(".nt-code").forEach((box) => {
+    const button = element("button", "Copy") as HTMLButtonElement;
+    button.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(box.querySelector("pre")!.textContent!);
+        button.textContent = "Copied";
+      } catch {
+        button.textContent = "Select and copy";
+      }
+      setTimeout(() => (button.textContent = "Copy"), 1500);
+    };
+    box.append(button);
+  });
+
+  $("ntTop").onclick = () => scrollTo({ top: 0 });
+</script>
+
+<!-- Global because the notes HTML comes from JSON and the script; every rule is under .nt -->
+<style is:global>
+  html { scroll-padding-top: 136px; scroll-behavior: smooth; }
+  .nt {
+    --accent-text: color-mix(in srgb, var(--accent) 50%, white);
+    --accent-soft: color-mix(in srgb, var(--accent) 18%, #0d1515);
+    --line: #3a494b;
+    --dim: #b9cacb;
+    --cyan: #00f2ff;
+    --mono: "JetBrains Mono", monospace;
+    --head: 120px; /* site nav 64px + notes bar 56px */
+    padding-top: 64px;
+    color-scheme: dark;
+  }
+  .nt :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+
+  /* top bar */
+  .nt-top { position: sticky; top: 64px; z-index: 30; height: 56px; display: flex; align-items: center; gap: 12px; padding: 0 20px; background: #0d1515; border-bottom: 2px solid var(--accent); }
+  .nt-logo { flex: none; width: 34px; height: 34px; padding: 5px; border-radius: 6px; background: var(--accent); }
+  .nt-logo svg { width: 100%; height: 100%; fill: #fff; }
+  .nt-top h1 { font-size: 20px; font-weight: 800; letter-spacing: -.02em; white-space: nowrap; color: #e1fdff; }
+  .nt-top h1 span { color: var(--accent-text); }
+  .nt-menu { display: none; flex: none; width: 40px; height: 40px; border: 1px solid var(--line); border-radius: 6px; color: var(--cyan); }
+  .nt-search { position: relative; flex: 1; max-width: 520px; margin-left: auto; }
+  .nt-search input { width: 100%; height: 40px; padding: 0 44px 0 14px; font-size: 16px; color: #dce4e4; background: #151d1e; border: 1px solid var(--line); border-radius: 6px; }
+  .nt-search input:focus { outline: none; border-color: var(--cyan); box-shadow: 0 0 15px rgba(0, 242, 255, .2); }
+  .nt-search kbd { position: absolute; right: 12px; top: 9px; padding: 1px 7px; font: 12px var(--mono); color: var(--dim); border: 1px solid var(--line); border-radius: 4px; pointer-events: none; }
+  .nt-results { display: none; position: absolute; inset: 46px 0 auto; max-height: min(70vh, 560px); overflow-y: auto; padding: 6px; background: #151d1e; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 12px 40px rgba(0, 0, 0, .6); }
+  .nt-results.open { display: block; }
+  .nt-results a { display: block; padding: 10px 12px; border-radius: 6px; }
+  .nt-results a:hover, .nt-results a[aria-selected="true"] { background: var(--accent-soft); }
+  .nt-results span { font: 600 12px var(--mono); color: var(--accent-text); }
+  .nt-results b { display: block; font-size: 15px; color: #e1fdff; }
+  .nt-results small { display: block; font-size: 13px; color: var(--dim); overflow-wrap: anywhere; }
+  .nt-results p { padding: 14px; font-size: 14px; color: var(--dim); }
+  .nt mark { background: var(--cyan); color: #002022; border-radius: 2px; }
+
+  /* sidebar */
+  .nt-wrap { display: grid; grid-template-columns: 290px minmax(0, 1fr); }
+  .nt-side { position: sticky; top: var(--head); height: calc(100vh - var(--head)); overflow-y: auto; padding: 16px 10px 60px; font-size: 15px; background: #080f10; border-right: 1px solid var(--line); }
+  .nt-bar { display: flex; gap: 6px; margin: 0 6px 12px; }
+  .nt-bar button { flex: 1; min-height: 34px; font: 12px var(--mono); color: var(--dim); background: #192122; border: 1px solid var(--line); border-radius: 6px; }
+  .nt-bar button:hover { color: var(--cyan); border-color: var(--cyan); }
+  .nt-group > div { display: flex; align-items: center; }
+  .nt-group > div a { flex: 1; display: flex; padding: 8px; font-weight: 600; line-height: 1.3; border-radius: 6px; }
+  .nt-group > div a span { flex: none; width: 1.9em; font: 400 13px/1.5 var(--mono); color: var(--accent-text); }
+  .nt-group > div button { width: 34px; height: 34px; font-size: 11px; color: var(--dim); transition: transform .15s; }
+  .nt-group.open > div button { transform: rotate(90deg); }
+  .nt-group > ol { display: none; margin: 0 0 6px 20px; border-left: 1px solid var(--line); }
+  .nt-group.open > ol { display: block; }
+  .nt-group > ol a { display: block; margin-left: -1px; padding: 5px 12px; font-size: 14px; line-height: 1.35; color: var(--dim); border-left: 2px solid transparent; }
+  .nt-side a:hover { background: #192122; color: var(--cyan); }
+  .nt-side a.on { background: var(--accent-soft); color: var(--accent-text); }
+  .nt-group > ol a.on { border-left-color: var(--accent); }
+
+  .nt-scrim { display: none; }
+
+  /* content */
+  .nt-main { width: 100%; max-width: 900px; margin: 0 auto; padding: 28px 24px 80px; line-height: 1.65; }
+  .nt-main section { margin-bottom: 40px; padding-bottom: 32px; border-bottom: 1px solid var(--line); }
+  .nt-main section:last-child { border: 0; }
+  .nt-main h2 { margin: 8px 0 14px; font-size: clamp(28px, 4vw, 40px); font-weight: 800; line-height: 1.15; letter-spacing: -.02em; color: #e1fdff; }
+  .nt-main h2 span { margin-right: .4em; color: var(--accent-text); }
+  .nt-main h3 { margin: 32px 0 10px; font-size: 21px; font-weight: 600; line-height: 1.3; color: var(--accent-text); }
+  .nt-main p { max-width: 72ch; margin: 12px 0; }
+  .nt-main ul { list-style: disc; padding-left: 1.4em; }
+  .nt-main ol { list-style: decimal; padding-left: 1.6em; }
+  .nt-main li { max-width: 72ch; margin: .35em 0; }
+  .nt-main li::marker { color: var(--accent-text); }
+  .nt-main b { color: #e1fdff; }
+  .nt-main p a, .nt-main li a, .nt-main td a { color: var(--cyan); text-decoration: underline; text-underline-offset: 3px; }
+  .nt-main code { padding: .1em .35em; font: .86em var(--mono); color: var(--accent-text); background: #192122; border: 1px solid var(--line); border-radius: 4px; overflow-wrap: anywhere; }
+  .nt-main .nt-lead { font-size: 18px; }
+  .nt-note, .nt-trap { margin: 16px 0; padding: 10px 16px; border-left: 4px solid var(--accent); border-radius: 0 6px 6px 0; background: var(--accent-soft); }
+  .nt-trap { border-color: #ffb4ab; background: rgba(147, 0, 10, .2); }
+  .nt-trap li::marker { color: #ffb4ab; }
+  .nt-code { position: relative; margin: 14px 0; background: #080f10; border: 1px solid var(--line); border-radius: 8px; }
+  .nt-code pre { background: transparent !important; padding: 14px 16px; font: 13.5px/1.6 var(--mono); overflow-x: auto; tab-size: 2; }
+  .nt-main .nt-code code { padding: 0; font: inherit; color: inherit; background: none; border: 0; overflow-wrap: normal; }
+  .nt-code button { position: absolute; top: 8px; right: 8px; min-height: 30px; padding: 4px 10px; font: 12px var(--mono); color: var(--dim); background: #192122; border: 1px solid var(--line); border-radius: 6px; }
+  .nt-code button:hover { color: var(--cyan); border-color: var(--cyan); }
+  .nt-scroll { margin: 14px 0; overflow-x: auto; }
+  .nt-main table { width: 100%; font-size: 15px; border-collapse: collapse; }
+  .nt-main th, .nt-main td { padding: 8px 10px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+  .nt-main th { font: 600 13px var(--mono); color: var(--accent-text); background: #192122; }
+  .nt-pager { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-top: 28px; }
+  .nt-pager a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; font-size: 15px; border: 1px solid var(--line); border-radius: 6px; }
+  .nt-pager a:hover { color: var(--cyan); border-color: var(--cyan); }
+  .nt-totop { position: fixed; right: 16px; bottom: 16px; z-index: 15; width: 46px; height: 46px; font-size: 20px; color: #fff; background: var(--accent); border-radius: 50%; }
+
+  /* diagram: the class names live in the SVG file */
+  .nt-diagram { --ink: #dce4e4; --red: var(--cyan); padding: 8px; overflow-x: auto; background: #080f10; border: 1px solid var(--line); border-radius: 8px; }
+  .nt-diagram svg { display: block; width: 100%; min-width: 560px; height: auto; font-family: Inter, sans-serif; }
+  .nt-diagram .z { fill: #151d1e; stroke: var(--line); stroke-dasharray: 6 4; }
+  .nt-diagram .ns { fill: none; stroke: var(--line); stroke-dasharray: 4 4; }
+  .nt-diagram .b { fill: #0d1515; stroke: #849495; stroke-width: 1.2; }
+  .nt-diagram .a { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 2; }
+  .nt-diagram .t { fill: var(--ink); font-size: 13px; font-weight: 600; }
+  .nt-diagram .s { fill: var(--dim); font-size: 11.5px; }
+  .nt-diagram .m { fill: none; stroke: var(--dim); stroke-width: 1.2; }
+  .nt-diagram .r { fill: none; stroke: var(--red); stroke-width: 1.8; }
+
+  @media (max-width: 900px) {
+    .nt-menu { display: grid; place-items: center; }
+    .nt-wrap { grid-template-columns: minmax(0, 1fr); }
+    .nt-side { position: fixed; left: 0; z-index: 25; width: min(320px, 88vw); visibility: hidden; transform: translateX(-102%); transition: transform .2s, visibility .2s; }
+    .nt-side.open { visibility: visible; transform: none; }
+    .nt-scrim.open { display: block; position: fixed; inset: var(--head) 0 0; z-index: 20; background: rgba(0, 0, 0, .6); }
+  }
+  @media (max-width: 600px) {
+    .nt-top { padding: 0 14px; }
+    .nt-top h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .nt-main { padding: 20px 14px 80px; }
+    .nt-main thead { display: none; }
+    .nt-main tr { display: block; padding: 8px 0; border-bottom: 1px solid var(--line); }
+    .nt-main td { display: flow-root; padding: 3px 0 3px 8em; border: 0; }
+    .nt-main td::before { content: attr(data-label); float: left; width: 7.5em; margin-left: -8em; font-weight: 600; color: var(--dim); }
+    .nt-main td:empty { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    .nt * { transition: none !important; }
+  }
+</style>

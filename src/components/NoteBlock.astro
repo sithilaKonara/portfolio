@@ -1,0 +1,40 @@
+---
+import { Code } from "astro:components";
+import { getSvg, type Block } from "../data/notes";
+
+export interface Props {
+  block: Block;
+}
+
+const { block } = Astro.props;
+
+const known = ["lead", "text", "note", "list", "steps", "traps", "code", "table", "diagram"];
+if (!known.includes(block.type)) {
+  throw new Error(`Notes: unknown block type "${block.type}"`);
+}
+---
+
+{block.type === "lead" && <p class="nt-lead" set:html={block.text} />}
+{block.type === "text" && <p set:html={block.text} />}
+{block.type === "note" && <div class="nt-note" set:html={block.text} />}
+{block.type === "list" && <ul>{block.items.map((i) => <li set:html={i} />)}</ul>}
+{block.type === "steps" && <ol>{block.items.map((i) => <li set:html={i} />)}</ol>}
+{block.type === "traps" && (
+  <div class="nt-trap"><ul>{block.items.map((i) => <li set:html={i} />)}</ul></div>
+)}
+{block.type === "code" && (
+  <div class="nt-code"><Code code={block.lines.join("\n")} lang={block.lang ?? "bash"} theme="dark-plus" /></div>
+)}
+{block.type === "table" && (
+  <div class="nt-scroll">
+    <table>
+      <thead><tr>{block.head.map((h) => <th set:html={h} />)}</tr></thead>
+      <tbody>
+        {block.rows.map((row) => (
+          <tr>{row.map((cell, i) => <td data-label={block.head[i]} set:html={cell} />)}</tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+)}
+{block.type === "diagram" && <div class="nt-diagram" set:html={getSvg(block.file)} />}

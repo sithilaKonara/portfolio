@@ -1,6 +1,153 @@
 ---
-// InteractiveTerminal.astro – HTML & CSS only. 
-// JavaScript is loaded from /terminal.js
+// Command output is built here from src/data, so it always matches the pages.
+// The browser behaviour (input, history, links) lives in /terminal.js
+import badgesData from "../data/badges.json";
+import githubStats from "../data/github-stats.json";
+import posts from "../data/posts.json";
+import repos from "../data/repos.json";
+import staticData from "../data/staticdata.json";
+import { notes } from "../data/notes";
+
+const { workExperience, techStack, metrics } = staticData;
+const thisYear = new Date().getFullYear();
+
+const links = {
+  github: "https://github.com/sithilaKonara",
+  linkedin: "https://www.linkedin.com/in/sithila-konara/",
+  medium: "https://medium.com/@sithila_92123",
+  credly: badgesData.credlyUrl,
+};
+
+const certStatus = (expiresAt: string) => {
+  if (expiresAt === "NA") return "no expiry";
+  return `${new Date(expiresAt) > new Date() ? "valid until" : "expired"} ${expiresAt}`;
+};
+
+const jobs = (details: boolean) =>
+  workExperience.flatMap((job) => [
+    `🔹 ${job.company} (${job.period})`,
+    `   ${job.role}`,
+    ...(details ? job.highlights.map((h) => `   • ${h}`) : []),
+    "",
+  ]);
+
+const skillLabels: [string, string[]][] = [
+  ["Cloud", techStack.cloudInfra],
+  ["DevOps", techStack.devOpsTooling],
+  ["Languages", techStack.languages],
+  ["Observability", techStack.observability],
+  ["Security", techStack.security],
+  ["Systems", techStack.infrastucture],
+  ["Networking", techStack.networking],
+  ["FinOps", techStack.finOps],
+];
+
+// name: [description shown in help, output lines]
+const commands: Record<string, [string, string[]]> = {
+  whoami: ["About me", [
+    "👤 Sithila Konara",
+    `${workExperience[0].role} @ ${workExperience[0].company}`,
+    "📍 Turku, Finland",
+    `⚡ ${thisYear - 2014} years in IT, ${thisYear - 2018} in Cloud and SRE`,
+    "",
+    staticData.home.description,
+  ]],
+  experience: ["Work experience", [
+    "💼 Work experience", "",
+    ...jobs(false),
+    "Type 'experience full' for highlights.",
+  ]],
+  "experience full": ["Work experience with highlights", ["💼 Work experience", "", ...jobs(true)]],
+  skills: ["Tech stack", [
+    "🛠️ Tech stack", "",
+    ...skillLabels.map(([label, items]) => `${label.padEnd(15)}${items.join(", ")}`),
+  ]],
+  certs: ["Certifications", [
+    "📜 Certifications and badges", "",
+    ...badgesData.badges.flatMap((b) => [
+      `✅ ${b.name}`,
+      `   ${b.issuer} | ${b.issuedAt} | ${certStatus(b.expiresAt)}`,
+      `   ${b.badgeUrl}`,
+      "",
+    ]),
+    "Also earned:",
+    "   • AWS Certified Solutions Architect - Associate",
+    "   • HashiCorp Certified: Terraform Associate (002)",
+    "   • Red Hat Certified Engineer (RHCE)",
+    "",
+    `All badges: ${links.credly}`,
+  ]],
+  education: ["Education", [
+    "🎓 Education", "",
+    "Master of Information Security (MIS)",
+    "   University of Colombo School of Computing (2020)",
+    "",
+    "BSc Special (Hons) in Information Technology",
+    "   Sri Lanka Institute of Information Technology (2014)",
+  ]],
+  impact: ["Results in numbers", [
+    "📈 Impact", "",
+    ...metrics.map((m) => `${m.label.padEnd(15)}${m.value}`),
+  ]],
+  projects: ["GitHub repositories", [
+    "📦 Repositories", "",
+    ...repos.flatMap((r) => [
+      `🔹 ${r.name} (${r.language}, updated ${r.updatedAt})`,
+      ...(r.description ? [`   ${r.description}`] : []),
+      `   ${r.url}`,
+      "",
+    ]),
+    "More: /projects",
+  ]],
+  github: ["GitHub activity", [
+    `🐙 @${githubStats.username}`, "",
+    `Repositories   ${githubStats.totalRepos}`,
+    `Commits        ${githubStats.totalCommits}`,
+    "",
+    ...Object.entries(githubStats.languages).slice(0, 5).map(([lang, pct]) =>
+      `${lang.padEnd(15)}${"█".repeat(Math.max(1, Math.round(pct / 5)))} ${pct}%`),
+    "",
+    `Updated ${githubStats.fetchedAt.slice(0, 10)} | ${links.github}`,
+  ]],
+  blog: ["Latest articles", [
+    "📝 Latest articles", "",
+    ...posts.slice(0, 5).flatMap((p) => [`🔹 ${p.title}`, `   ${p.pubDate} | ${p.link.split("?")[0]}`, ""]),
+    "Read all: /articles",
+  ]],
+  notes: ["My technical notes", [
+    "📚 Technical notes", "",
+    ...notes.flatMap(({ slug, note }) => [
+      `🔹 ${note.title} (${note.sections.length} sections)`,
+      `   ${note.description}`,
+      `   /notes/${slug}`,
+    ]),
+  ]],
+  contact: ["Get in touch", [
+    "📬 Contact", "",
+    "Email          kmsithila@gmail.com",
+    "Phone          +358 417 241 555",
+    "Location       Turku, Finland",
+    `LinkedIn       ${links.linkedin}`,
+    `GitHub         ${links.github}`,
+  ]],
+  status: ["Current availability", [
+    "🟢 Open to opportunities", "",
+    "Looking for Cloud, DevOps, Platform Engineering and SRE roles.",
+    "Get in touch: /contact",
+  ]],
+};
+
+const terminalData = {
+  commands,
+  aliases: {
+    about: "whoami", exp: "experience", cert: "certs", certifications: "certs",
+    articles: "blog", repos: "projects", stats: "github", ls: "help", "?": "help",
+  },
+  targets: {
+    home: "/", experience: "/experience", articles: "/articles", projects: "/projects",
+    notes: "/notes", contact: "/contact", ...links,
+  },
+};
 ---
 
 <div class="terminal-wrapper">
@@ -17,19 +164,14 @@
     
     <!-- Terminal Body -->
     <div class="terminal-body" id="terminalBody">
-      <div class="output" id="output">
+      <div class="output" id="output" role="log" aria-live="polite">
         <div class="line">
           <span class="prompt">❯</span>
           <span class="text-secondary-container">Welcome to Sithila's interactive terminal!</span>
         </div>
         <div class="line">
           <span class="prompt">❯</span>
-          <span class="text-secondary-container">Type <span class="text-primary-container">'help'</span> to see available commands.</span>
-        </div>
-        <div class="line"></div>
-        <div class="line">
-          <span class="prompt">❯</span>
-          <span class="text-primary-container typewriter">Ready for input_</span>
+          <span class="text-secondary-container">Type <span class="text-primary-container">'help'</span> to see available commands. Tab completes, ↑ ↓ recalls.</span>
         </div>
       </div>
       
@@ -42,13 +184,17 @@
           class="terminal-input" 
           autofocus
           placeholder="Enter a command..."
+          aria-label="Terminal command"
           autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
         />
       </div>
     </div>
   </div>
 </div>
 
+<script is:inline type="application/json" id="terminalData" set:html={JSON.stringify(terminalData).replace(/</g, "\\u003c")} />
 <!-- Load the external terminal script -->
 <script src="/terminal.js" defer></script>
 
@@ -136,38 +282,42 @@
     background: rgba(0, 242, 255, 0.5);
   }
   
-  .line {
+  .output :global(.line) {
     margin-bottom: 4px;
     display: flex;
     align-items: flex-start;
     gap: 8px;
   }
   
-  .prompt {
+  .output :global(.response) {
+    min-width: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .output :global(.response a) {
+    color: #00f2ff;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .input-area .prompt,
+  .output :global(.prompt) {
     color: #00f2ff;
     font-weight: bold;
     flex-shrink: 0;
   }
   
-  .text-white {
+  .output :global(.text-white) {
     color: #ffffff;
   }
   
-  .text-primary-container {
+  .output :global(.text-primary-container) {
     color: #00f2ff;
   }
   
-  .text-secondary-container {
+  .output :global(.text-secondary-container) {
     color: #7aa2f7;
-  }
-  
-  .typewriter {
-    animation: blink 1s step-end infinite;
-  }
-  
-  @keyframes blink {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0; }
   }
   
   .input-area {

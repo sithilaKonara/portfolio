@@ -78,6 +78,23 @@ src/
 - `scripts/` – helper scripts
 - `package.json` – scripts and dependencies
 
+## Notes
+
+Each `src/data/notes/<name>.json` becomes the page `/notes/<name>` and a card on `/notes`.
+A note has a `title`, `description`, `logo` (an SVG in the same folder), an `accent` colour and `sections`.
+Sections hold `blocks` and `topics`; topics hold `blocks`. Every section and topic needs a unique `id`.
+The sidebar, numbering, search and previous/next links are built from the JSON.
+
+| Block `type` | Fields |
+| --- | --- |
+| `lead`, `text`, `note` | `text` |
+| `list`, `steps`, `traps` | `items` |
+| `code` | `lines` (plain text, one string per line), `lang` (`yaml`, `text` or any [Shiki language](https://shiki.style/languages); default `bash`) |
+| `table` | `head`, `rows` |
+| `diagram` | `file` (an SVG in the same folder) |
+
+Everything except `code` may contain inline HTML such as `<b>` and `<code>`, so write a literal `<` as `&lt;`.
+
 ## Contributing
 
 Fixes and improvements are welcome. Open an issue or submit a PR.
