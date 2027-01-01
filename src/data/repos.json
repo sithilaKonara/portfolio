@@ -18,10 +18,11 @@
     "updatedAt": "Nov 2026",
     "openIssues": 0,
     "languages": {
-      "Astro": 82452,
-      "JavaScript": 9863,
+      "Astro": 114879,
+      "JavaScript": 8457,
       "Python": 8038,
-      "CSS": 2304
+      "CSS": 2304,
+      "TypeScript": 1602
     }
   },
   {
